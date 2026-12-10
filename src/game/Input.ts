@@ -48,6 +48,14 @@ export class Input {
     el.addEventListener('pointerleave', off);
   }
 
+  /** Brake: hold Space/Shift, both mouse buttons, two fingers, or gamepad X. */
+  get brake() {
+    return this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.mouseButtons === 3 || this.touchIds.size >= 2 || this.padBrake;
+  }
+  private mouseButtons = 0;
+  private touchIds = new Set<number>();
+  private padBrake = false;
+
   get lookBack() {
     return this.keyLook || this.touchLook || this.padLook;
   }
@@ -70,6 +78,14 @@ export class Input {
       if (e.code === 'KeyC' || e.code === 'ArrowDown' || e.code === 'KeyS') this.keyLook = false;
     });
 
+    const track = (e: PointerEvent, down: boolean) => {
+      if (e.pointerType === 'mouse') this.mouseButtons = e.buttons & 3;
+      else if (down) this.touchIds.add(e.pointerId);
+      else this.touchIds.delete(e.pointerId);
+    };
+    surface.addEventListener('pointerdown', (e) => { if (!(e.target as HTMLElement).closest('[data-ui]')) track(e, true); });
+    window.addEventListener('pointerup', (e) => track(e, false));
+    window.addEventListener('pointercancel', (e) => track(e, false));
     surface.addEventListener('pointerdown', (e) => {
       if ((e.target as HTMLElement).closest('[data-ui]')) return;
       e.preventDefault();
@@ -185,6 +201,7 @@ export class Input {
     const pads = navigator.getGamepads?.() ?? [];
     let look = false;
     let axis = 0;
+    this.padBrake = false;
     for (const gp of pads) {
       if (!gp) continue;
       const pressed = (i: number) => !!gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.5);
@@ -195,6 +212,7 @@ export class Input {
         this.padPrev[k] = p;
         return p && !was;
       };
+      if (pressed(2)) this.padBrake = true;
       const now = performance.now();
       if (edge(6)) this.h.pedal('L', now);
       if (edge(7)) this.h.pedal('R', now);

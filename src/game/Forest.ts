@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash2, mulberry32, noise2 } from '../core/rng';
-import { Terrain } from './Terrain';
+import { FEATURE_CELL, Terrain, TRAIL_SPACING } from './Terrain';
 
 export const TILE = 64;
 const RES = 2; // metres between terrain vertices
@@ -332,6 +332,61 @@ export class Forest {
       put('grass', x, z, this.sc.set(s, s * (0.8 + rng() * 0.6), s), rng() * 6.28);
       tint.grass.push(new THREE.Color().setHSL(0.2 + rng() * 0.1, 0.5, 0.55 + rng() * 0.5));
     }
+    // ---- built features: wooden kicker ramps and rock-ledge drops on the trails ----
+    const extraPosts: THREE.Vector3[] = [];
+    const rampPos: number[] = [];
+    const rampCol: number[] = [];
+    const plank = new THREE.Color(0x8a6a44);
+    const plankDark = new THREE.Color(0x5e4428);
+    for (let i = Math.floor(x0 / TRAIL_SPACING) - 1; i <= Math.floor(x0 / TRAIL_SPACING) + 3; i++)
+      for (let k = Math.floor(z0 / FEATURE_CELL) - 1; k <= Math.floor((z0 + TILE) / FEATURE_CELL) + 1; k++) {
+        const f = T.feature(i, k);
+        if (!f || f.x < x0 || f.x >= x0 + TILE || f.z < z0 || f.z >= z0 + TILE) continue;
+        const px = f.dz, pz = -f.dx; // across
+        const at = (a: number, c: number) => [f.x + f.dx * a + px * c, f.z + f.dz * a + pz * c] as const;
+        if (f.kind === 'ramp') {
+          const N = 8;
+          const quad = (a: number[], b: number[], c: number[], d: number[], col: THREE.Color) => {
+            rampPos.push(...a, ...b, ...c, ...a, ...c, ...d);
+            for (let q = 0; q < 6; q++) rampCol.push(col.r, col.g, col.b);
+          };
+          const pt = (a: number, c: number, top: boolean) => {
+            const [x, z] = at(a, c);
+            const g = T.height(x, z);
+            return [x, top ? g + Math.max(0.04, T.rampAt(f, x, z) + 0.04) : g - 0.3, z];
+          };
+          for (let q = 0; q < N; q++) {
+            const a0 = -f.len + (q / N) * f.len, a1 = -f.len + ((q + 1) / N) * f.len - 0.001;
+            const col = q % 2 ? plank : plankDark;
+            quad(pt(a0, -f.w, true), pt(a0, f.w, true), pt(a1, f.w, true), pt(a1, -f.w, true), col);
+            quad(pt(a0, -f.w, false), pt(a0, -f.w, true), pt(a1, -f.w, true), pt(a1, -f.w, false), plankDark);
+            quad(pt(a1, f.w, false), pt(a1, f.w, true), pt(a0, f.w, true), pt(a0, f.w, false), plankDark);
+          }
+          const e = -0.001;
+          quad(pt(e, f.w, false), pt(e, f.w, true), pt(e, -f.w, true), pt(e, -f.w, false), plankDark); // lip face
+        } else {
+          // a broken line of rock slabs along the lip, and scree below it
+          for (let c = -f.w - 1.5; c <= f.w + 1.5; c += 0.9) {
+            const [x, z] = at(-0.35, c + (rng() - 0.5) * 0.3);
+            const sz = 0.45 + rng() * 0.35;
+            put('rock', x, z, this.sc.set(sz * 1.3, sz * 0.7, sz), rng() * 6.28, 0, 0.15);
+          }
+        }
+        for (const side of [-1, 1]) {
+          const [x, z] = at(-6, side * (f.w + 0.7));
+          extraPosts.push(new THREE.Vector3(x, T.height(x, z), z));
+        }
+      }
+    if (rampPos.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(rampPos, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(rampCol, 3));
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(g, this.matSoft);
+      group.add(m);
+      disposables.push(g);
+    }
+
     const inst = (kind: string, mat: THREE.Material) => {
       const m = lists[kind];
       if (!m.length) return;
@@ -392,6 +447,7 @@ export class Forest {
         posts.push(new THREE.Matrix4().compose(this.v, this.q, this.sc.set(1, 1, 1)));
       }
     }
+    for (const v of extraPosts) posts.push(new THREE.Matrix4().compose(v, this.q.identity(), this.sc.set(1.3, 1.6, 1.3)));
     if (posts.length) {
       const im = new THREE.InstancedMesh(this.geoPost, this.matPost, posts.length);
       posts.forEach((m, i) => im.setMatrixAt(i, m));

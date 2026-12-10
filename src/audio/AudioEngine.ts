@@ -567,6 +567,30 @@ export class AudioEngine {
     this.windFilter!.frequency.setTargetAtTime(300 + k * 1500, t, 0.2);
   }
 
+  /** Tyres and fork bottoming out on a landing. */
+  land(k: number) {
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    o.frequency.setValueAtTime(110, t);
+    o.frequency.exponentialRampToValueAtTime(40, t + 0.18);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.5 * k, 0.002, 0.22);
+    o.connect(g).connect(this.master);
+    o.start(t);
+    o.stop(t + 0.3);
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.noise;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 900;
+    const ng = this.ctx.createGain();
+    this.env(ng, t, 0.35 * k, 0.002, 0.12);
+    s.connect(bp).connect(ng).connect(this.master);
+    s.start(t, Math.random());
+    s.stop(t + 0.2);
+    this.chainClunk();
+  }
+
   /** Crash into a tree / rock. */
   thud() {
     const t = this.ctx.currentTime;
@@ -589,120 +613,178 @@ export class AudioEngine {
     s.stop(t + 0.4);
   }
 
-  private distCurve: Float32Array | null = null;
-  private distortion(): WaveShaperNode {
-    if (!this.distCurve) {
-      const n = 1024;
-      this.distCurve = new Float32Array(n);
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * 2 - 1;
-        this.distCurve[i] = Math.tanh(x * 4) * 0.9;
+  /**
+   * A vocal source rendered sample by sample: a glottal pulse train with jitter, shimmer,
+   * roughness (fast amplitude flutter, the acoustic signature of a real scream) and
+   * period-doubling breaks, plus breath. Shaped by formant filters afterwards.
+   */
+  private voiceBuf(o: {
+    dur: number;
+    f0: (u: number) => number;
+    rough: number; // 0..1 amplitude flutter at ~40-80 Hz
+    sub: number; // 0..1 chance a stretch of cycles breaks into period doubling
+    jitter: number; // pitch wander
+    breath: number;
+    env: (u: number) => number;
+    fry?: boolean; // irregular, crackling low cycles (vocal fry)
+  }): AudioBuffer {
+    const sr = this.ctx.sampleRate;
+    const n = Math.floor(o.dur * sr);
+    const buf = this.ctx.createBuffer(1, n, sr);
+    const d = buf.getChannelData(0);
+    let ph = 0, prev = 0, cyc = 0, amp = 1, walk = 0, subOn = false, fryK = 1;
+    const fr = 45 + Math.random() * 35;
+    const oq = 0.55;
+    let peak = 0;
+    for (let i = 0; i < n; i++) {
+      const u = i / n;
+      if ((i & 63) === 0) walk = walk * 0.97 + (Math.random() - 0.5) * o.jitter * 0.5;
+      const f = o.f0(u) * (1 + walk) * fryK;
+      ph += f / sr;
+      if (ph >= 1) {
+        ph -= 1;
+        cyc++;
+        if (cyc % 12 === 0) subOn = Math.random() < o.sub;
+        amp = (0.85 + Math.random() * 0.3) * (subOn && cyc % 2 ? 0.4 : 1);
+        if (o.fry) fryK = 0.8 + Math.random() * 0.4;
       }
+      const tp = oq * 0.7;
+      const flow = ph < tp ? 0.5 * (1 - Math.cos((Math.PI * ph) / tp)) : ph < oq ? Math.cos((Math.PI / 2) * ((ph - tp) / (oq - tp))) : 0;
+      const t = i / sr;
+      const flutter = 1 - o.rough * 0.5 * (1 + Math.sin(2 * Math.PI * fr * t + Math.sin(t * 7) * 2));
+      const g = ((flow - prev) * sr / Math.max(40, f) / 3) * amp * flutter;
+      prev = flow;
+      const x = (g + (Math.random() * 2 - 1) * o.breath * (0.3 + flow)) * o.env(u);
+      d[i] = x;
+      peak = Math.max(peak, Math.abs(x));
     }
-    const w = this.ctx.createWaveShaper();
-    w.curve = this.distCurve as Float32Array<ArrayBuffer>;
-    w.oversample = '2x';
-    return w;
+    if (peak > 0) for (let i = 0; i < n; i++) d[i] *= 0.9 / peak;
+    return buf;
+  }
+
+  private softCurve: Float32Array | null = null;
+
+  /** Play a voice buffer through a vowel (formant) bank and grit, on the creature or in your face. */
+  private sing(buf: AudioBuffer, formants: [number, number, number][], gain: number, near: boolean, when = 0, rate = 1) {
+    const ctx = this.ctx;
+    const t = ctx.currentTime + when;
+    if (!this.softCurve) {
+      this.softCurve = new Float32Array(1024);
+      for (let i = 0; i < 1024; i++) this.softCurve[i] = Math.tanh(((i / 1023) * 2 - 1) * 2.2);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const sh = ctx.createWaveShaper();
+    sh.curve = this.softCurve as Float32Array<ArrayBuffer>;
+    const out = ctx.createGain();
+    out.gain.value = gain;
+    sh.connect(out);
+    out.connect(near ? this.master : this.creaturePanner);
+    out.connect(this.reverbSend);
+    const hp = ctx.createBiquadFilter(); // the raw throat, thinned, keeps it from sounding like a filter sweep
+    hp.type = 'highpass';
+    hp.frequency.value = 700;
+    const dg = ctx.createGain();
+    dg.gain.value = 0.35;
+    src.connect(hp).connect(dg).connect(sh);
+    for (const [f, q, g] of formants) {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = f;
+      bp.Q.value = q;
+      const fg = ctx.createGain();
+      fg.gain.value = g;
+      src.connect(bp).connect(fg).connect(sh);
+    }
+    src.start(t);
   }
 
   /**
-   * The creature's scream: a choir of torn, detuned voices sliding up then collapsing,
-   * pushed through vocal formants and distortion, positioned on the creature.
+   * The creature's scream. Three kinds, picked at random: a human shriek of terror,
+   * a torn agonised wail, and an animal squeal in bursts. Close up, two throats at once.
    */
   scream(intensity = 1, near = false) {
     if (this.creatureSilenced && !near) return;
-    const ctx = this.ctx;
-    const t = ctx.currentTime;
-    const dur = 1.2 + Math.random() * 0.9;
-    const out = ctx.createGain();
-    out.gain.setValueAtTime(0.0001, t);
-    out.gain.exponentialRampToValueAtTime(0.5 + intensity * 0.6, t + 0.08);
-    out.gain.setValueAtTime(0.5 + intensity * 0.6, t + dur * 0.6);
-    out.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    const dist = this.distortion();
-    dist.connect(out);
-    out.connect(near ? this.master : this.creaturePanner);
-    out.connect(this.reverbSend);
-    const voices = 4;
-    for (let v = 0; v < voices; v++) {
-      const base = 380 + Math.random() * 320;
-      const o = ctx.createOscillator();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(base * 0.7, t);
-      o.frequency.exponentialRampToValueAtTime(base * (1.5 + Math.random() * 0.6), t + dur * 0.35);
-      o.frequency.exponentialRampToValueAtTime(base * 0.45, t + dur);
-      const vib = ctx.createOscillator();
-      vib.frequency.value = 6 + Math.random() * 9;
-      const vibAmt = ctx.createGain();
-      vibAmt.gain.value = base * 0.06;
-      vib.connect(vibAmt).connect(o.frequency);
-      // two vowel formants ("aah" sliding to "eee")
-      for (const [f0, f1, q] of [[800, 400, 6], [1200, 2600, 8]] as const) {
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.Q.value = q;
-        bp.frequency.setValueAtTime(f0, t);
-        bp.frequency.linearRampToValueAtTime(f1, t + dur);
-        const g = ctx.createGain();
-        g.gain.value = 0.5 / voices;
-        o.connect(bp).connect(g).connect(dist);
+    const r = Math.random();
+    const g = (0.5 + intensity * 0.6) * (near ? 1.1 : 1);
+    const AH: [number, number, number][] = [[950, 3, 1.2], [1500, 4, 0.9], [2800, 5, 0.6], [3900, 6, 0.3]];
+    const OH: [number, number, number][] = [[650, 3, 1.3], [1050, 4, 0.8], [2500, 5, 0.5]];
+    const EE: [number, number, number][] = [[1100, 3, 1.0], [2300, 4, 1.0], [3400, 5, 0.6]];
+    const shriek = () => {
+      const top = 850 + Math.random() * 350;
+      const crack = 0.55 + Math.random() * 0.25;
+      return this.voiceBuf({
+        dur: 1.4 + Math.random() * 0.9,
+        f0: (u) => {
+          const rise = Math.min(1, u / 0.12);
+          let f = 420 + (top - 420) * rise * rise * (3 - 2 * rise);
+          f *= 1 + Math.sin(u * 40) * 0.025;
+          if (u > crack && u < crack + 0.06) f *= 1.35; // the voice breaks
+          if (u > 0.8) f *= 1 - (u - 0.8) * 1.6;
+          return f;
+        },
+        rough: 0.35,
+        sub: 0.3,
+        jitter: 0.04,
+        breath: 0.1,
+        env: (u) => Math.min(1, u / 0.04) * (u > 0.75 ? Math.max(0, 1 - (u - 0.75) / 0.25) : 1),
+      });
+    };
+    const wail = () =>
+      this.voiceBuf({
+        dur: 1.8 + Math.random() * 0.8,
+        f0: (u) => (u < 0.2 ? 180 + u * 1300 : 440 - (u - 0.2) * 260) * (1 + Math.sin(u * 25) * 0.04),
+        rough: 0.55,
+        sub: 0.5,
+        jitter: 0.06,
+        breath: 0.12,
+        env: (u) => Math.min(1, u / 0.08) * (u > 0.7 ? Math.max(0, 1 - (u - 0.7) / 0.3) : 1),
+      });
+    if (near || r < 0.4) {
+      this.sing(shriek(), AH, g, near);
+      if (near || intensity > 0.8) this.sing(wail(), OH, g * 0.7, near, 0.07, 0.9 + Math.random() * 0.1);
+    } else if (r < 0.7) {
+      this.sing(wail(), OH, g, false);
+    } else {
+      // animal: three or four short ragged squeals
+      const k = 3 + Math.floor(Math.random() * 2);
+      let at = 0;
+      for (let i = 0; i < k; i++) {
+        const dur = 0.22 + Math.random() * 0.25;
+        const top = 1000 + Math.random() * 700;
+        const buf = this.voiceBuf({
+          dur,
+          f0: (u) => top * (0.7 + Math.sin(Math.PI * u) * 0.4),
+          rough: 0.65,
+          sub: 0.6,
+          jitter: 0.08,
+          breath: 0.12,
+          env: (u) => Math.sin(Math.PI * Math.min(1, u * 1.1)),
+        });
+        this.sing(buf, EE, g * 0.9, false, at);
+        at += dur + 0.04 + Math.random() * 0.12;
       }
-      o.start(t);
-      vib.start(t);
-      o.stop(t + dur);
-      vib.stop(t + dur);
     }
-    // breath noise riding the scream
-    const s = ctx.createBufferSource();
-    s.buffer = this.noise;
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'bandpass';
-    hp.frequency.value = 2200;
-    hp.Q.value = 1;
-    const ng = ctx.createGain();
-    ng.gain.value = 0.25;
-    s.connect(hp).connect(ng).connect(dist);
-    s.start(t, Math.random());
-    s.stop(t + dur);
   }
 
-  /** A low, wet, many-throated groan. */
+  /** A low, rattling, many-throated growl. */
   groan() {
     if (this.creatureSilenced) return;
-    const ctx = this.ctx;
-    const t = ctx.currentTime;
-    const dur = 1.8 + Math.random() * 1.2;
-    const out = ctx.createGain();
-    out.gain.setValueAtTime(0.0001, t);
-    out.gain.exponentialRampToValueAtTime(0.9, t + 0.4);
-    out.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    const dist = this.distortion();
-    dist.connect(out);
-    out.connect(this.creaturePanner);
-    out.connect(this.reverbSend);
-    for (let v = 0; v < 3; v++) {
-      const o = ctx.createOscillator();
-      o.type = 'sawtooth';
-      const f = 55 + v * 23 + Math.random() * 10;
-      o.frequency.setValueAtTime(f, t);
-      o.frequency.linearRampToValueAtTime(f * (0.7 + Math.random() * 0.2), t + dur);
-      const trem = ctx.createOscillator();
-      trem.frequency.value = 9 + Math.random() * 14; // vocal-fry rattle
-      const tg = ctx.createGain();
-      tg.gain.value = 0.5;
-      const amp = ctx.createGain();
-      amp.gain.value = 0.5;
-      trem.connect(tg).connect(amp.gain);
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(500, t);
-      bp.frequency.linearRampToValueAtTime(300, t + dur);
-      bp.Q.value = 3;
-      o.connect(bp).connect(amp).connect(dist);
-      o.start(t);
-      trem.start(t);
-      o.stop(t + dur);
-      trem.stop(t + dur);
+    const OH: [number, number, number][] = [[480, 3, 1.4], [850, 4, 0.9], [2400, 5, 0.4]];
+    for (let v = 0; v < 2; v++) {
+      const base = 65 + v * 30 + Math.random() * 15;
+      const buf = this.voiceBuf({
+        dur: 1.8 + Math.random() * 1.2,
+        f0: (u) => base * (1 + Math.sin(u * 3) * 0.15) * (u > 0.6 ? 1 - (u - 0.6) * 0.5 : 1),
+        rough: 0.8,
+        sub: 0.7,
+        jitter: 0.1,
+        breath: 0.2,
+        env: (u) => Math.min(1, u / 0.2) * (u > 0.6 ? Math.max(0, 1 - (u - 0.6) / 0.4) : 1),
+        fry: true,
+      });
+      this.sing(buf, OH, 1.1, false, v * 0.15);
     }
   }
 

@@ -74,6 +74,14 @@ export class Game {
   private pendingBoost = 0;
   private turnRate = 0;
   private crashT = 0;
+  private braking = false;
+  private botBrake = false;
+  // airtime off ramps and ledges, measured relative to the bare hillside
+  private off = 0;
+  private vOff = 0;
+  private air = false;
+  private airT = 0;
+  private landDip = 0;
   private inMud = false;
   private inBush = false;
   private onTrail = true;
@@ -249,6 +257,8 @@ export class Game {
     this.x = this.terrain.trailCentre(0, this.z);
     this.yaw = this.lookYaw = Math.atan2(this.terrain.trailCentre(0, this.z + 6) - this.x, 6);
     this.startH = this.terrain.height(this.x, this.z);
+    this.off = this.vOff = this.airT = this.landDip = 0;
+    this.air = false;
     this.crumbs = [];
     this.arc = 0;
     // a short history uphill so the creature has somewhere to be at the start
@@ -583,7 +593,7 @@ export class Game {
     if (this.bot) this.runBot();
 
     // ---- steering ----
-    const maxTurn = 2.4 / (1 + this.v / 10); // bikes turn slower at speed
+    const maxTurn = 2.4 / (1 + this.v / 14); // bikes turn slower at speed
     const look = this.input.takeMouseLook();
     const inv = this.settings.invertSteer ? -1 : 1;
     let turn: number;
@@ -602,6 +612,7 @@ export class Game {
       this.pitch = lerp(this.pitch, 0.08, dt * 2);
     }
     if (this.crashT > 0) turn = 0;
+    if (this.air) turn *= 0.3;
     this.turnRate = lerp(this.turnRate, turn, Math.min(1, dt * 10));
     this.yaw += this.turnRate * dt;
     if (!(this.input.mouseLook && !this.bot)) this.lookYaw = this.yaw;
@@ -609,7 +620,7 @@ export class Game {
     // ---- physics ----
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
-    this.grade = this.terrain.gradeAlong(this.x, this.z, fx, fz);
+    this.grade = clamp(this.terrain.gradeAlong(this.x, this.z, fx, fz), -1, 1.2);
     this.onTrail = this.terrain.onTrail(this.x, this.z);
     let mud = false;
     let bush = false;
@@ -648,7 +659,9 @@ export class Game {
     if (mud) roll += ROLL_MUD;
     if (bush) roll += ROLL_BUSH;
     const bonus = this.onTrail && this.grade > 0 ? TRAIL_BONUS : 0;
-    const accel = G_K * this.grade + bonus - (this.v > 0.05 ? roll : 0) - (DRAG + (mud ? 0.03 : 0) + (bush ? 0.015 : 0)) * this.v * this.v;
+    const accel = this.air
+      ? -DRAG * this.v * this.v
+      : G_K * this.grade + bonus - (this.v > 0.05 ? roll : 0) - (DRAG + (mud ? 0.03 : 0) + (bush ? 0.015 : 0)) * this.v * this.v;
     if (this.crashT > 0) {
       this.crashT -= dt;
       this.v = 0;
@@ -661,12 +674,18 @@ export class Game {
       this.z -= fz * 1.8 * dt;
       this.creatureDist -= 1.8 * dt;
     } else {
-      this.v = clamp(this.v + accel * dt + release, 0, MAX_SPEED);
+      let a = accel;
+      const braking = !this.air && (this.input.brake || this.botBrake);
+      if (braking) a -= 7 + this.v * 0.15;
+      if (!this.air) a -= Math.abs(this.turnRate) * this.v * 0.12; // hard carving scrubs speed
+      this.braking = braking && this.v > 2;
+      this.v = clamp(this.v + a * dt + release, 0, MAX_SPEED);
     }
     const step = this.v * dt;
     this.x += fx * step;
     this.z += fz * step;
     this.arc += step;
+    this.updateAir(dt);
     const lastCrumb = this.crumbs[this.crumbs.length - 1];
     if (this.arc - lastCrumb.arc > 0.75) {
       this.crumbs.push({ x: this.x, z: this.z, arc: this.arc });
@@ -709,6 +728,51 @@ export class Game {
     this.placeRider(dt);
     this.placeBlob(dt);
     this.placeCamera(dt, this.input.lookBack);
+  }
+
+  /** Ramps and ledges: leave the ground when it falls away faster than gravity can pull you down. */
+  private updateAir(dt: number) {
+    const GRAV = 9.8 * 2;
+    const fo = this.terrain.featureOff(this.x, this.z);
+    this.landDip = Math.max(0, this.landDip - dt * 3);
+    if (this.crashT > 0) {
+      this.air = false;
+      this.off = fo;
+      this.vOff = 0;
+      return;
+    }
+    if (this.air) {
+      this.airT += dt;
+      this.vOff -= GRAV * dt;
+      this.off += this.vOff * dt;
+      if (this.off <= fo) {
+        const impact = -this.vOff;
+        this.air = false;
+        this.off = fo;
+        this.vOff = 0;
+        if (impact > 13.5) {
+          this.flashJudge('CASED IT', 'mud', 0.8);
+          this.crash();
+          return;
+        }
+        this.landDip = clamp(impact / 9, 0.2, 1);
+        this.audio?.land(clamp(impact / 10, 0.2, 1));
+        if (impact > 9) this.v *= 0.8;
+        if (this.airT > 0.45) this.flashJudge(`AIR ${this.airT.toFixed(1)}s`, 'smooth', 0.7);
+        if (this.settings.haptics) navigator.vibrate?.(Math.round(30 + impact * 6));
+      }
+      return;
+    }
+    const ballistic = this.off + this.vOff * dt - 0.5 * GRAV * dt * dt;
+    if (this.v > 5 && fo < ballistic - 0.06) {
+      this.air = true;
+      this.airT = 0;
+      this.vOff = Math.min(this.vOff, 7.5);
+      this.off = ballistic;
+      return;
+    }
+    this.vOff = dt > 0 ? (fo - this.off) / dt : 0;
+    this.off = fo;
   }
 
   private crashSide = 1;
@@ -830,10 +894,14 @@ export class Game {
       this.botNext = t + 420;
     }
     const tr = this.terrain.trail(this.x, this.z);
-    const ahead = 10;
+    const ahead = 6 + this.v * 0.35;
     const tx = this.terrain.trailCentre(tr.index, this.z + ahead);
     const want = Math.atan2(tx - this.x, ahead);
     this.botAxis = -clamp((want - this.yaw) * 2.5, -1, 1); // axis is screen-space: + = right
+    // brake for a corner coming up
+    const far = this.terrain.trailCentre(tr.index, this.z + ahead * 2);
+    const bend = Math.abs(Math.atan2(far - tx, ahead) - want);
+    this.botBrake = this.v > 9 && bend > 0.35;
   }
 
   // ---------------- placement ----------------
@@ -869,11 +937,11 @@ export class Game {
 
   private placeRider(dt: number) {
     const c = this.cockpit;
-    c.root.position.set(this.x, this.terrain.height(this.x, this.z), this.z);
+    c.root.position.set(this.x, this.terrain.baseHeight(this.x, this.z) + this.off - this.landDip * 0.22, this.z);
     c.root.rotation.y = this.yaw;
-    const pitch = Math.atan(this.grade) * 0.8;
+    const pitch = this.air ? clamp(-this.vOff * 0.035, -0.25, 0.35) + Math.atan(this.grade) * 0.3 : Math.atan(this.grade) * 0.8;
     const lean = clamp(-this.turnRate * this.v * 0.035, -0.4, 0.4);
-    c.tilt.rotation.x = lerp(c.tilt.rotation.x, pitch, Math.min(1, dt * 5));
+    c.tilt.rotation.x = lerp(c.tilt.rotation.x, pitch + (this.braking ? 0.06 : 0), Math.min(1, dt * 5));
     if (this.crashT > 0) this.crashPose(c);
     else {
       c.eyeOverride = null;
