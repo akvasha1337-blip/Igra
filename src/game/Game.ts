@@ -1,4 +1,4 @@
-// Game orchestration: first-person free ride down an open mountainside, chased by the blob.
+// Game orchestration: first-person free ride down an open mountainside, chased by the creature.
 import * as THREE from 'three';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Retro } from '../core/Retro';
@@ -6,7 +6,7 @@ import { clamp, dailySeedString, lerp, randomSeedString, seedFromString } from '
 import { Cadence, Side } from './Cadence';
 import { Forest, Obstacle } from './Forest';
 import { Input } from './Input';
-import { BlobModel, Cockpit } from './Models';
+import { Cockpit, CreatureModel } from './Models';
 import { loadBest, loadSettings, saveBest, saveSettings, Settings } from './Settings';
 import { Terrain } from './Terrain';
 
@@ -40,7 +40,7 @@ export class Game {
   private renderer: THREE.WebGLRenderer;
   private retro: Retro;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(78, 1, 0.05, 260);
+  private camera = new THREE.PerspectiveCamera(92, 1, 0.05, 260);
   private hemi = new THREE.HemisphereLight(0x5a6a88, 0x0b0d08, 0.9);
   private moon = new THREE.DirectionalLight(0x8090b8, 0.45);
   private fog = new THREE.FogExp2(0x121722, 0.03);
@@ -51,8 +51,8 @@ export class Game {
   private terrain: Terrain;
   private forest: Forest;
   private cockpit = new Cockpit();
-  private blob = new BlobModel();
-  private ghost = new BlobModel();
+  private blob = new CreatureModel();
+  private ghost = new CreatureModel();
   private fireflies: THREE.Points;
 
   state: State = 'title';
@@ -125,6 +125,7 @@ export class Game {
     this.renderer.info.autoReset = false;
     this.retro = new Retro(this.renderer);
     this.retro.enabled = this.settings.retro;
+    this.ghost.still = true;
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(this.fog.color);
     this.moon.position.set(-30, 60, 20);
@@ -189,7 +190,7 @@ export class Game {
         after?.();
       });
     };
-    chk('optRetro', 'retro', () => (this.retro.enabled = s.retro));
+    chk('optRetro', 'retro', () => this.retro.setEnabled(s.retro));
     chk('optDist', 'showDistance');
     chk('optHaptics', 'haptics');
     const sens = $<HTMLInputElement>('optSens');
@@ -230,6 +231,7 @@ export class Game {
     this.audio?.stopRun();
     this.audio?.cut();
     this.input.releaseLock();
+    this.reattachCamera();
     this.state = 'title';
     this.el.hud.classList.add('hidden');
     this.el.black.classList.add('hidden');
@@ -280,7 +282,9 @@ export class Game {
     this.nextLunge = 25;
     this.lungeState = 'none';
     this.blob.reach = 0;
+    this.blob.jawOverride = null;
     this.ghost.root.visible = false;
+    this.reattachCamera();
     this.cadence.reset();
     this.audio.creatureSilenced = false;
     this.audio.adrenaline = false;
@@ -314,8 +318,168 @@ export class Game {
     if (!this.audio) return;
     this.state = 'dying';
     this.dyingT = 0;
-    this.audio.roar(1);
-    this.blob.reach = 1;
+    this.el.hud.classList.add('hidden');
+    this.audio.roar(0.7);
+    const kinds = (['slam', 'devour', 'tear', 'drag'] as const).filter((k) => k !== this.killKind);
+    this.killKind = kinds[Math.floor(Math.random() * kinds.length)];
+    this.killHits = 0;
+  }
+
+  private killKind: 'slam' | 'devour' | 'tear' | 'drag' = 'slam';
+  private killHits = 0;
+  private camDetached = false;
+  private killDir = new THREE.Vector3(); // horizontal, from the victim toward the creature
+  private killCam = new THREE.Vector3();
+  private kv = new THREE.Vector3();
+  private kh = new THREE.Vector3();
+
+  private reattachCamera() {
+    if (!this.camDetached) return;
+    this.cockpit.eye.add(this.camera);
+    this.camera.position.set(0, 0, 0);
+    this.camDetached = false;
+    this.retro.blood = 0;
+    this.retro.split = 0;
+    this.blob.jawOverride = null;
+  }
+
+  private hitFx(strength: number) {
+    this.audio?.thud();
+    this.audio?.crunch();
+    this.shake = strength;
+    this.retro.blood = Math.min(0.9, this.retro.blood + 0.18);
+    this.pulse('rgba(150,0,0,0.35)');
+    if (this.settings.haptics) navigator.vibrate?.(90);
+  }
+
+  /** Death: look over the shoulder, it grabs you, then one of several kills. */
+  private updateDying(dt: number) {
+    this.dyingT += dt;
+    const T = this.dyingT;
+    const c = this.blob;
+    if (T < 0.85) {
+      // still rolling, head turned back over the shoulder as it closes the last metres
+      this.v = Math.max(0, this.v - dt * 8);
+      this.creatureDist = Math.max(1.6, this.creatureDist - dt * 14);
+      c.reach = clamp((T - 0.35) * 2.5, 0, 1);
+      this.placeRider(dt);
+      this.placeBlob(dt);
+      this.placeCamera(dt, true);
+      this.shake = 0.3 + T * 0.4;
+      return;
+    }
+    if (!this.camDetached) {
+      // the grab: take the camera out of the rider's head
+      this.scene.attach(this.camera);
+      this.camDetached = true;
+      this.killCam.copy(this.camera.getWorldPosition(this.kv));
+      this.killDir.set(c.root.position.x - this.killCam.x, 0, c.root.position.z - this.killCam.z).normalize();
+      this.audio?.roar(1);
+      this.hitFx(1);
+      c.reach = 1;
+      this.cockpit.root.visible = false;
+    }
+    const k = T - 0.85; // seconds into the kill
+    const C = c.root.position;
+    const ground = (x: number, z: number) => this.terrain.height(x, z);
+    const cam = this.camera;
+    const toCam = this.kv.copy(this.killDir).multiplyScalar(-1);
+    c.root.rotation.set(0, Math.atan2(toCam.x, toCam.z), 0);
+    let roll = 0;
+    switch (this.killKind) {
+      case 'slam': {
+        // lifted overhead and smashed into the ground, again and again
+        const period = 0.72;
+        const n = Math.floor(k / period);
+        const u = (k % period) / period;
+        if (n > this.killHits - 1 && u > 0.62 && this.killHits <= n) {
+          this.killHits = n + 1;
+          this.hitFx(1.2);
+          this.audio?.roar(0.5);
+        }
+        const lift = u < 0.62 ? Math.sin((u / 0.62) * Math.PI * 0.5) : 1 - (u - 0.62) / 0.38;
+        const h = lerp(0.25, 3.6, Math.max(0, lift));
+        cam.position.set(C.x + toCam.x * 1.1, ground(C.x, C.z) + h, C.z + toCam.z * 1.1);
+        c.reach = 0.5 + lift * 0.5;
+        c.jawOverride = 0.9;
+        c.headWorld(this.kh);
+        cam.lookAt(this.kh);
+        roll = u > 0.62 ? (n % 2 ? 1 : -1) * 0.9 : 0.2;
+        break;
+      }
+      case 'devour': {
+        // pulled up to the face, the jaw unhinges, then it chews
+        c.headWorld(this.kh);
+        const pull = clamp(k / 1.1, 0, 1);
+        const dist = lerp(1.4, 0.12, pull * pull);
+        cam.position.copy(this.kh).addScaledVector(toCam, dist).add(new THREE.Vector3(0, -0.05, 0));
+        cam.lookAt(this.kh.x, this.kh.y - 0.08, this.kh.z);
+        if (k < 1.1) c.jawOverride = 0.6 + pull * 0.6;
+        else {
+          const chew = Math.abs(Math.sin((k - 1.1) * 7));
+          c.jawOverride = chew;
+          if (chew < 0.15 && this.killHits < Math.floor((k - 1.1) * 7 / Math.PI) + 1) {
+            this.killHits++;
+            this.hitFx(0.9);
+          }
+          this.retro.blood = Math.min(0.95, 0.4 + (k - 1.1) * 0.4);
+        }
+        roll = Math.sin(k * 3) * 0.2;
+        break;
+      }
+      case 'tear': {
+        // held in front of the eyeless face, shaken like a doll, then pulled apart
+        c.headWorld(this.kh);
+        const shake = k < 1.5 ? Math.sin(k * 26) : 0;
+        cam.position.copy(this.kh).addScaledVector(toCam, 0.85).add(new THREE.Vector3(shake * 0.35, -0.15 + Math.abs(shake) * 0.1, 0));
+        cam.lookAt(this.kh);
+        roll = shake * 0.7;
+        c.jawOverride = 0.9;
+        if (k < 1.5 && Math.floor(k * 26 / Math.PI) > this.killHits * 2) {
+          this.killHits++;
+          if (this.killHits % 2) this.hitFx(0.6);
+        }
+        if (k >= 1.5) {
+          if (this.retro.split === 0) {
+            this.hitFx(1.5);
+            this.audio?.roar(1);
+          }
+          this.retro.split = clamp((k - 1.5) / 0.35, 0.01, 1);
+          this.retro.blood = 0.7;
+        }
+        break;
+      }
+      case 'drag': {
+        // grabbed by the leg and dragged back up the mountain, into the dark
+        const dragDist = k * 5.5;
+        const cx = this.killCam.x + this.killDir.x * (dragDist + 1.2);
+        const cz = this.killCam.z + this.killDir.z * (dragDist + 1.2);
+        C.set(cx, ground(cx, cz), cz);
+        c.root.rotation.set(0, Math.atan2(this.killDir.x, this.killDir.z), 0); // walking away, you in tow
+        const px = cx - this.killDir.x * 1.6;
+        const pz = cz - this.killDir.z * 1.6;
+        cam.position.set(px + Math.sin(k * 9) * 0.15, ground(px, pz) + 0.3 + Math.abs(Math.sin(k * 14)) * 0.15, pz);
+        c.headWorld(this.kh);
+        cam.lookAt(this.kh);
+        roll = Math.sin(k * 5) * 0.5;
+        if (Math.floor(k * 3) > this.killHits) {
+          this.killHits++;
+          this.hitFx(0.5);
+        }
+        this.fog.density = 0.03 + k * 0.03;
+        c.animate(3, dt);
+        break;
+      }
+    }
+    cam.rotateZ(roll);
+    if (this.shake > 0) {
+      cam.rotateX((Math.random() - 0.5) * this.shake * 0.06);
+      cam.rotateY((Math.random() - 0.5) * this.shake * 0.06);
+    }
+    this.shake = Math.max(0, this.shake - dt * 2.5);
+    this.retro.blood = Math.max(0, this.retro.blood - dt * 0.15);
+    if (this.killKind !== 'drag') c.animate(0, dt * 0.6);
+    if (k > 2.8) this.finishDeath();
   }
 
   private finishDeath() {
@@ -323,6 +487,7 @@ export class Game {
     this.audio.cut();
     this.input.releaseLock();
     this.state = 'dead';
+    this.cockpit.root.visible = true;
     this.el.black.classList.remove('hidden');
     this.el.hud.classList.add('hidden');
     const best = loadBest();
@@ -586,7 +751,7 @@ export class Game {
       const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
       const gx = this.x + fx * ahead + fz * side;
       const gz = this.z + fz * ahead - fx * side;
-      this.ghost.root.position.set(gx, this.terrain.height(gx, gz) + this.ghost.size * 0.62, gz);
+      this.ghost.root.position.set(gx, this.terrain.height(gx, gz), gz);
       this.ghost.root.rotation.set(0, Math.atan2(this.x - gx, this.z - gz), 0);
       this.ghost.root.visible = true;
       this.glimpseT = 1.4;
@@ -600,16 +765,6 @@ export class Game {
         this.nextHeart = lerp(1.0, 0.45, tension);
       }
     }
-  }
-
-  private updateDying(dt: number) {
-    this.dyingT += dt;
-    this.creatureDist = Math.max(1.5, this.creatureDist - dt * 18);
-    this.placeRider(dt);
-    this.placeBlob(dt);
-    this.placeCamera(dt, true);
-    this.shake = 0.6;
-    if (this.dyingT > 0.9) this.finishDeath();
   }
 
   private updateAttract(dt: number) {
@@ -718,7 +873,7 @@ export class Game {
     const len = Math.hypot(dx, dz) || 1;
     const x = this.bp.x + (dz / len) * sway;
     const z = this.bp.z - (dx / len) * sway;
-    b.root.position.set(x, this.terrain.height(x, z) + b.size * 0.62, z);
+    b.root.position.set(x, this.terrain.height(x, z), z);
     b.root.rotation.set(0, Math.atan2(dx, dz), 0);
     b.animate(this.creatureSpeed, dt);
   }
@@ -731,7 +886,8 @@ export class Game {
     const shake = this.shake * 0.04;
     // the camera looks down its -z; turned by PI it looks along the bike's +z, which flips the pitch sign
     this.camera.rotation.set(-pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, 0, 'YXZ');
-    const fov = 74 + clamp(this.v - 5, 0, 20) * 0.6 + (this.adrenalineT > 0 ? 5 : 0);
+    const portrait = this.camera.aspect < 1 ? (1 - this.camera.aspect) * 40 : 0; // keep arms in view on tall phones
+    const fov = 92 + portrait + clamp(this.v - 5, 0, 20) * 0.5 + (this.adrenalineT > 0 ? 5 : 0);
     if (Math.abs(this.camera.fov - fov) > 0.05) {
       this.camera.fov = lerp(this.camera.fov, fov, Math.min(1, dt * 3));
       this.camera.updateProjectionMatrix();

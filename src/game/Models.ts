@@ -37,12 +37,12 @@ export class Cockpit {
     const frame = new THREE.MeshLambertMaterial({ color: 0x9a2418 });
     const black = new THREE.MeshLambertMaterial({ color: 0x141414 });
     const metal = new THREE.MeshLambertMaterial({ color: 0x8c8c88 });
-    const sleeve = new THREE.MeshLambertMaterial({ color: 0x3a4a36 });
-    const glove = new THREE.MeshLambertMaterial({ color: 0x1d1d1f });
+    const sleeve = new THREE.MeshLambertMaterial({ color: 0x5d6b47 });
+    const glove = new THREE.MeshLambertMaterial({ color: 0x2b2b2e });
     const skin = new THREE.MeshLambertMaterial({ color: 0xa77d62 });
     this.root.add(this.tilt);
     this.tilt.add(this.bars, this.eye);
-    this.eye.position.set(0, 1.5, -0.08);
+    this.eye.position.set(0, 1.42, -0.02);
 
     // headtube / top tube from below the view
     const top = new Limb(0.035, frame);
@@ -91,9 +91,14 @@ export class Cockpit {
 
     // arms reach from behind the camera to the grips
     for (const side of [-1, 1]) {
-      const arm = new Limb(0.055, sleeve, 0.065);
-      const fore = new Limb(0.045, sleeve, 0.05);
-      const g = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.12), glove);
+      const arm = new Limb(0.07, sleeve, 0.085);
+      const fore = new Limb(0.055, sleeve, 0.065);
+      const g = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.085, 0.14), glove);
+      for (let f = 0; f < 4; f++) {
+        const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.03, 0.05), glove);
+        knuckle.position.set(-0.035 + f * 0.023, 0.045, 0.04);
+        g.add(knuckle);
+      }
       const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.04, 6), skin);
       wrist.rotation.x = Math.PI / 2;
       wrist.position.z = -0.08;
@@ -106,6 +111,10 @@ export class Cockpit {
     this.headlamp.position.set(0.1, 1.2, 0.7);
     this.headlamp.target.position.set(0, 0, 14);
     this.tilt.add(this.headlamp, this.headlamp.target);
+    // spill from the lamp so you can see your own hands and bars
+    const fill = new THREE.PointLight(0xffe2c0, 2.2, 2.2, 1.5);
+    fill.position.set(0, 1.45, 0.25);
+    this.tilt.add(fill);
   }
 
   private sh = new THREE.Vector3();
@@ -117,15 +126,15 @@ export class Cockpit {
     this.bars.rotation.y = this.steer * 0.35;
     this.tilt.updateMatrixWorld();
     const bob = Math.abs(this.push) * 0.03;
-    this.eye.position.y = 1.5 - bob;
+    this.eye.position.y = 1.42 - bob;
     this.eye.position.x = this.push * 0.035;
     for (const h of this.hands) {
       // grip point in tilt space (follows the bars' yaw)
       this.grip.set(h.side * 0.31, 1.11, 0.06).applyAxisAngle(Y, this.bars.rotation.y).add(this.bars.position);
       h.glove.position.copy(this.grip);
       h.glove.rotation.set(0, this.bars.rotation.y, 0);
-      this.sh.set(h.side * 0.24 + this.push * 0.04, 1.3 - bob, -0.2);
-      this.el.set(h.side * 0.34, 1.12 - bob * 0.5, 0.15);
+      this.sh.set(h.side * 0.22 + this.push * 0.04, 1.28 - bob, -0.06);
+      this.el.set(h.side * 0.36, 1.2 - bob * 0.5, 0.2);
       h.arm.span(this.sh, this.el);
       h.fore.span(this.el, this.grip);
     }
@@ -133,87 +142,194 @@ export class Cockpit {
 }
 
 /**
- * The creature: a huge, bloated mass of dark wet flesh that heaves itself after you.
- * A ring of pale teeth around a gaping hole, clusters of blind milky eyes, reaching pseudopods.
- * Vertices are displaced every frame so it never holds a shape.
+ * The creature: a towering, starved human shape (~3.4 m) with grey-white skin stretched over
+ * bone, arms that reach past its knees, long clawed fingers, no eyes (only hollow sockets) and a
+ * jaw that hangs unhinged down to its chest, packed with teeth. It sprints with jerky, wrong
+ * movements and its head snaps between positions.
  */
-export class BlobModel {
-  readonly root = new THREE.Group(); // local +Z = forward, origin at ground
-  private body: THREE.Mesh;
-  private base: Float32Array;
-  private maw = new THREE.Group();
-  private pods: THREE.Mesh[] = [];
+export class CreatureModel {
+  readonly root = new THREE.Group(); // local +Z = forward, origin at the feet
+  private hips = new THREE.Group();
+  private chest = new THREE.Group();
+  private neck = new THREE.Group();
+  private head = new THREE.Group();
+  private jaw = new THREE.Group();
+  private legs: { thigh: THREE.Group; shin: THREE.Group }[] = [];
+  private arms: { upper: THREE.Group; fore: THREE.Group; hand: THREE.Group }[] = [];
   private t = Math.random() * 10;
-  reach = 0; // 0..1 lunge/grab
-  size = 3.4;
+  private twitchT = 0;
+  private headTarget = new THREE.Euler();
+  reach = 0; // 0..1 arms thrown forward to grab
+  jawOverride: number | null = null; // 0..1 forced jaw opening (kill animations)
+  still = false; // standing and staring (glimpses between the trees)
 
   constructor() {
-    const flesh = new THREE.MeshPhongMaterial({ color: 0x3a1f22, emissive: 0x2a080c, shininess: 70, specular: 0x8a6a6a, flatShading: true });
-    const geo = new THREE.IcosahedronGeometry(1, 4);
-    this.base = (geo.attributes.position.array as Float32Array).slice();
-    this.body = new THREE.Mesh(geo, flesh);
-    this.root.add(this.body);
+    const skin = new THREE.MeshLambertMaterial({ color: 0xa8a196, emissive: 0x1a1714, flatShading: true });
+    const dark = new THREE.MeshLambertMaterial({ color: 0x3a2a26, flatShading: true });
+    const black = new THREE.MeshBasicMaterial({ color: 0x000000 });
+    const gum = new THREE.MeshLambertMaterial({ color: 0x4a0d10, emissive: 0x200003 });
+    const bone = new THREE.MeshLambertMaterial({ color: 0xe2dcc6, emissive: 0x24221a });
+    const seg = (len: number, r1: number, r2: number, mat: THREE.Material = skin) =>
+      new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, len, 6).translate(0, -len / 2, 0), mat);
+    const joint = (r: number) => new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), skin);
 
-    const bone = new THREE.MeshLambertMaterial({ color: 0xd8cfb8 });
-    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.42, 14), new THREE.MeshBasicMaterial({ color: 0x050000 }));
-    this.maw.add(hole);
-    for (let ring = 0; ring < 2; ring++)
-      for (let i = 0; i < 14; i++) {
-        const a = (i / 14) * Math.PI * 2 + ring * 0.2;
-        const r = 0.45 + ring * 0.12;
-        const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.22 - ring * 0.05, 4), bone);
-        tooth.position.set(Math.cos(a) * r, Math.sin(a) * r, 0.03);
-        tooth.rotation.z = a + Math.PI / 2;
-        tooth.rotation.x = 0.5;
-        this.maw.add(tooth);
+    this.root.add(this.hips);
+    this.hips.position.y = 1.85;
+    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.24), skin);
+    this.hips.add(pelvis);
+    for (const side of [-1, 1]) {
+      const thigh = new THREE.Group();
+      thigh.position.set(side * 0.17, -0.05, 0);
+      thigh.add(seg(0.95, 0.11, 0.07));
+      const shin = new THREE.Group();
+      shin.position.y = -0.95;
+      shin.add(joint(0.08), seg(0.9, 0.065, 0.04));
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.34).translate(0, -0.9, 0.12), skin);
+      shin.add(foot);
+      thigh.add(shin);
+      this.hips.add(thigh);
+      this.legs.push({ thigh, shin });
+    }
+    // spine and ribs, hunched forward
+    this.chest.position.y = 0.08;
+    this.hips.add(this.chest);
+    const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.13, 0.95, 6).translate(0, 0.47, 0), skin);
+    this.chest.add(spine);
+    const cage = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.18, 0.55, 7).translate(0, 0.72, 0.04), skin);
+    cage.scale.z = 0.8;
+    this.chest.add(cage);
+    for (let i = 0; i < 6; i++) {
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(0.24 - i * 0.012, 0.012, 3, 10, Math.PI), dark);
+      rib.rotation.set(Math.PI / 2, 0, Math.PI);
+      rib.position.set(0, 0.5 + i * 0.07, 0.04);
+      rib.scale.y = 0.75;
+      this.chest.add(rib);
+    }
+    // vertebrae ridge down the back
+    for (let i = 0; i < 7; i++) {
+      const v = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.1, 4), skin);
+      v.rotation.x = -1.3;
+      v.position.set(0, 0.15 + i * 0.13, -0.15);
+      this.chest.add(v);
+    }
+    for (const side of [-1, 1]) {
+      const upper = new THREE.Group();
+      upper.position.set(side * 0.3, 0.92, 0);
+      upper.add(joint(0.08), seg(1.05, 0.07, 0.05));
+      const fore = new THREE.Group();
+      fore.position.y = -1.05;
+      fore.add(joint(0.06), seg(1.1, 0.05, 0.035));
+      const hand = new THREE.Group();
+      hand.position.y = -1.1;
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 0.05).translate(0, -0.08, 0), skin);
+      hand.add(palm);
+      for (let f = 0; f < 4; f++) {
+        const finger = new THREE.Group();
+        finger.position.set(-0.045 + f * 0.03, -0.15, 0);
+        finger.rotation.set(0.25, 0, (f - 1.5) * 0.12);
+        finger.add(seg(0.38, 0.014, 0.01));
+        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.012, 0.1, 3).rotateX(Math.PI).translate(0, -0.43, 0), bone);
+        finger.add(claw);
+        hand.add(finger);
       }
-    this.maw.position.set(0, -0.05, 0.98);
-    this.root.add(this.maw);
+      fore.add(hand);
+      upper.add(fore);
+      this.chest.add(upper);
+      this.arms.push({ upper, fore, hand });
+    }
+    // long neck and the head
+    this.neck.position.set(0, 1.0, 0.05);
+    this.chest.add(this.neck);
+    this.neck.add(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.42, 5).translate(0, 0.21, 0), skin));
+    this.head.position.y = 0.4;
+    this.neck.add(this.head);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 7), skin);
+    skull.scale.set(0.85, 1.35, 1.0);
+    skull.position.set(0, 0.12, 0);
+    this.head.add(skull);
+    for (const side of [-1, 1]) {
+      const socket = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 5), black);
+      socket.scale.set(1, 1.3, 0.6);
+      socket.position.set(side * 0.065, 0.16, 0.14);
+      this.head.add(socket);
+    }
+    // upper teeth in the skull, lower teeth on the unhinged jaw
+    const teeth = (parent: THREE.Object3D, y: number, down: boolean) => {
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 10 - 0.5) * 2.2;
+        const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.07 + (i % 3) * 0.02, 3), bone);
+        tooth.position.set(Math.sin(a) * 0.12, y, Math.cos(a) * 0.12);
+        if (down) tooth.rotation.x = Math.PI;
+        parent.add(tooth);
+      }
+    };
+    teeth(this.head, -0.02, true);
+    const mouth = new THREE.Mesh(new THREE.SphereGeometry(0.12, 7, 5, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), gum);
+    mouth.position.y = 0.0;
+    this.head.add(mouth);
+    this.jaw.position.set(0, -0.02, -0.04);
+    this.head.add(this.jaw);
+    const jawBone = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.06, 0.24).translate(0, -0.03, 0.12), skin);
+    this.jaw.add(jawBone);
+    const tongue = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 0.2).translate(0, 0.01, 0.12), gum);
+    this.jaw.add(tongue);
+    teeth(this.jaw, 0.03, false);
+  }
 
-    const eyeMat = new THREE.MeshPhongMaterial({ color: 0xcfc8a0, emissive: 0x8a8040, shininess: 120 });
-    for (let i = 0; i < 17; i++) {
-      const a = (i * 2.399) % (Math.PI * 2);
-      const r = 0.55 + (i % 5) * 0.08;
-      const dir = new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r * 0.8 + 0.25, 0).setZ(1).normalize();
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.04 + (i % 3) * 0.025, 6, 5), eyeMat);
-      eye.position.copy(dir.multiplyScalar(1.02));
-      this.root.add(eye);
+  private twitch(dt: number) {
+    this.twitchT -= dt;
+    if (this.twitchT <= 0) {
+      // snap the head to a new wrong angle
+      this.twitchT = 0.15 + Math.random() * 0.7;
+      this.headTarget.set((Math.random() - 0.3) * 0.7, (Math.random() - 0.5) * 0.9, (Math.random() - 0.5) * 1.4);
     }
-    const podMat = flesh;
-    for (let i = 0; i < 5; i++) {
-      const pod = new THREE.Mesh(new THREE.SphereGeometry(0.3, 7, 6).translate(0, 0, 0.5).scale(1, 1, 2.4), podMat);
-      const a = -0.9 + i * 0.45;
-      pod.position.set(Math.sin(a) * 0.8, -0.55, Math.cos(a) * 0.6);
-      pod.rotation.y = a * 0.6;
-      this.root.add(pod);
-      this.pods.push(pod);
-    }
+    const k = Math.min(1, dt * 30); // snappy, not smooth
+    this.head.rotation.x += (this.headTarget.x - this.head.rotation.x) * k;
+    this.head.rotation.y += (this.headTarget.y - this.head.rotation.y) * k;
+    this.head.rotation.z += (this.headTarget.z - this.head.rotation.z) * k;
   }
 
   animate(speed: number, dt: number) {
-    this.t += dt * (1 + speed * 0.06);
-    const t = this.t;
-    const p = this.body.geometry.attributes.position as THREE.BufferAttribute;
-    const a = p.array as Float32Array;
-    const b = this.base;
-    for (let i = 0; i < a.length; i += 3) {
-      const x = b[i], y = b[i + 1], z = b[i + 2];
-      const d = 1 + 0.16 * Math.sin(3.1 * x + t * 2.3) * Math.sin(2.7 * y + t * 1.9) + 0.1 * Math.sin(5.3 * z - t * 3.1) + 0.06 * Math.sin(9 * x + 7 * y + t * 4);
-      a[i] = x * d;
-      a[i + 1] = y * d;
-      a[i + 2] = z * d;
+    this.t += dt * (this.still ? 0.3 : 2.2 + speed * 0.16);
+    const p = this.t;
+    this.twitch(dt);
+    const r = this.reach;
+    if (this.still) {
+      for (const l of this.legs) { l.thigh.rotation.x = 0; l.shin.rotation.x = 0; }
+      this.chest.rotation.x = 0.25;
+      this.arms.forEach((a, i) => {
+        a.upper.rotation.set(0.05, 0, (i ? -1 : 1) * 0.08);
+        a.fore.rotation.x = -0.1;
+      });
+      this.hips.position.y = 1.85;
+      this.neck.rotation.x = 0.4;
+    } else {
+      const swing = 0.9;
+      this.legs[0].thigh.rotation.x = Math.sin(p) * swing;
+      this.legs[1].thigh.rotation.x = -Math.sin(p) * swing;
+      this.legs[0].shin.rotation.x = -Math.max(0, -Math.cos(p)) * 1.4 - 0.15;
+      this.legs[1].shin.rotation.x = -Math.max(0, Math.cos(p)) * 1.4 - 0.15;
+      this.hips.position.y = 1.8 + Math.abs(Math.cos(p)) * 0.12;
+      this.chest.rotation.x = 0.55 - r * 0.25;
+      this.chest.rotation.y = Math.sin(p) * 0.25;
+      this.neck.rotation.x = -0.35 - r * 0.2;
+      // arms flail forward, out of sync with the legs: it moves wrong
+      this.arms.forEach((a, i) => {
+        const s = i ? 1 : -1;
+        const flail = Math.sin(p * 1.3 + i * 2.1) * 0.9 * (1 - r);
+        a.upper.rotation.set(-0.6 + flail - r * 1.5, 0, s * (0.25 + r * 0.15));
+        a.fore.rotation.x = -0.6 - Math.max(0, Math.sin(p * 1.3 + i)) * 0.6 + r * 0.5;
+        a.hand.rotation.x = -0.3 + r * 0.4;
+      });
     }
-    p.needsUpdate = true;
-    this.body.geometry.computeVertexNormals();
-    // heave: squash and stretch as it hauls itself forward
-    const heave = Math.sin(t * 2.2);
-    const s = this.size;
-    this.root.scale.set(s * (1.05 - heave * 0.06), s * (0.82 + heave * 0.1), s * (1.1 + heave * 0.05 + this.reach * 0.25));
-    const open = 0.8 + 0.35 * Math.sin(t * 1.3) + this.reach * 0.9;
-    this.maw.scale.set(open, open * 0.9, 1);
-    this.pods.forEach((pod, i) => {
-      pod.rotation.x = -0.3 + Math.sin(t * 2 + i) * 0.35 - this.reach * 0.8;
-      pod.scale.z = 1 + Math.sin(t * 2.6 + i * 1.3) * 0.25 + this.reach * 0.6;
-    });
+    const jawOpen = this.jawOverride ?? 0.45 + 0.25 * Math.sin(p * 0.7) + r * 0.3;
+    this.jaw.rotation.x = 0.15 + jawOpen * 1.15;
+  }
+
+  headWorld(out: THREE.Vector3) {
+    return this.head.getWorldPosition(out);
+  }
+  handWorld(out: THREE.Vector3) {
+    return this.arms[1].hand.getWorldPosition(out);
   }
 }

@@ -28,7 +28,7 @@ button.primary { background: #6d1a12; border-color: #b3382a; }
 .marker .ring { position: absolute; inset: 22px; border-radius: 50%; border: 3px solid #e9e2d0; transform: scale(2); opacity: 0; }
 .marker.hit .core { background: rgba(216,243,255,0.6); }
 .marker.bad .core { background: rgba(224,69,58,0.6); border-color: #e0453a; }
-#flowWrap { position: absolute; bottom: max(40px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); width: min(40vw, 260px); height: 10px; border: 1px solid #5a5244; border-radius: 5px; background: rgba(0,0,0,0.5); }
+#flowWrap { position: absolute; top: calc(max(10px, env(safe-area-inset-top)) + 58px); left: 50%; transform: translateX(-50%); width: min(40vw, 260px); height: 10px; border: 1px solid #5a5244; border-radius: 5px; background: rgba(0,0,0,0.5); }
 #flowBar { height: 100%; width: 0; background: linear-gradient(90deg, #6d8fa3, #d8f3ff); border-radius: 5px; }
 #flowBar.adrenaline { background: linear-gradient(90deg, #c8902a, #ffd25a); }
 #combo { position: absolute; top: -22px; width: 100%; text-align: center; font-size: 13px; }
@@ -47,7 +47,7 @@ kbd { border: 1px solid #5a5244; border-radius: 3px; padding: 0 4px; font-size: 
 .settings label { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .small { font-size: 12px; opacity: .7; }
 #deadStats { line-height: 1.7; }
-#cadence { position: absolute; bottom: max(62px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); font-size: 13px; letter-spacing: 2px; text-shadow: 0 1px 3px #000; white-space: nowrap; }
+#cadence { position: absolute; top: calc(max(10px, env(safe-area-inset-top)) + 74px); left: 50%; transform: translateX(-50%); font-size: 13px; letter-spacing: 2px; text-shadow: 0 1px 3px #000; white-space: nowrap; }
 #cadence.smooth { color: #d8f3ff; }
 #judge.crash, #judge.mud { color: #e0453a; } #judge.smooth { color: #d8f3ff; }
 #lockHint { position: absolute; left: 50%; top: 62%; transform: translateX(-50%); font-size: 13px; opacity: .8; text-shadow: 0 1px 3px #000; }

@@ -31,10 +31,16 @@ URL params: `?seed=any-text`, `?debug` (overlay), `?bot=ride|idle` (autopilot fo
 - **Open terrain**: steep mountainside (grade ~0.2 to 0.5) with an endless set of meandering trails that fork and merge, plus wider fire roads. Ride anywhere.
 - **Nature**: pines, birches, dead trees, bushes, ferns, grass, rocks, fallen logs, mud puddles, fireflies, abandoned bikes / signs / tents. Gets darker and deader as you descend.
 - **First person**: handlebars, gloves, forearms, fork, front wheel, bar-mounted lamp; body rocks with each stroke; lean into turns.
-- **The creature**: a bloated mass of wet flesh with a ring of teeth, blind milky eyes and reaching pseudopods, re-deformed every frame. It follows your exact path. Heard far away, glimpsed in the fog, heartbeat and colour drain up close, silence before it lunges.
+- **The creature**: a towering starved human shape with grey skin over bone, arms past its knees, clawed fingers, hollow eye sockets and an unhinged jaw full of teeth. It sprints wrong and its head snaps between angles. It follows your exact path.
+- **Death**: you look back over your shoulder, it grabs you, and one of four kills plays (slammed into the ground, eaten, shaken and torn apart, dragged back up the mountain into the dark), never the same one twice in a row. Heard far away, glimpsed in the fog, heartbeat and colour drain up close, silence before it lunges.
+- **Lens**: wide fisheye first-person view, wider still on tall phone screens so your arms stay in frame.
 - **Retro look**: low internal resolution, hard pixels, ordered dithering, posterised colour (toggle in settings).
 
 ## Known limits
 
 - Tilt steering does not work inside the claude.ai artifact viewer (the sandbox blocks motion sensors); drag-to-steer works there. Tilt works when hosted normally (e.g. GitHub Pages, `npm run dev`).
 - Not yet profiled on a real mid-range phone.
+
+## Hosting (GitHub Pages)
+
+`.github/workflows/pages.yml` builds and deploys `dist/` on every push to `main`. One-time setup: repo **Settings > Pages > Build and deployment > Source: GitHub Actions**. The game is then at `https://akvasha1337-blip.github.io/Igra/`.

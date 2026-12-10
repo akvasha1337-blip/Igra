@@ -589,6 +589,25 @@ export class AudioEngine {
     s.stop(t + 0.4);
   }
 
+  /** Bone crunch for the kill animations. */
+  crunch() {
+    const t = this.ctx.currentTime;
+    for (let k = 0; k < 4; k++) {
+      const tt = t + k * (0.015 + Math.random() * 0.03);
+      const s = this.ctx.createBufferSource();
+      s.buffer = this.noise;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 900 + Math.random() * 1800;
+      bp.Q.value = 3;
+      const g = this.ctx.createGain();
+      this.env(g, tt, 0.9, 0.001, 0.05 + Math.random() * 0.06);
+      s.connect(bp).connect(g).connect(this.master);
+      s.start(tt, Math.random());
+      s.stop(tt + 0.15);
+    }
+  }
+
   /** Wet squelch when rolling into mud. */
   squelch() {
     const t = this.ctx.currentTime;
