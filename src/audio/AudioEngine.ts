@@ -2,7 +2,7 @@
 // Stems (drums, bass, pads, arp, horror) have their own gain so composed OGG/Opus stems can later
 // replace the synth voices behind the same buses.
 import { Conductor } from './Conductor';
-import type { Beat } from '../game/Rhythm';
+import type { Beat } from './Conductor';
 
 const midi = (n: number) => 440 * Math.pow(2, (n - 69) / 12);
 
@@ -401,6 +401,7 @@ export class AudioEngine {
 
   // ---------- gameplay SFX ----------
   pedalClick(perfect: boolean) {
+    // freewheel/chain tick on each stroke; 'perfect' = smooth rhythm
     const t = this.ctx.currentTime;
     const s = this.ctx.createBufferSource();
     s.buffer = this.noise;
@@ -541,6 +542,68 @@ export class AudioEngine {
       o.start(t + dt);
       o.stop(t + dt + 0.25);
     }
+  }
+
+  private wind: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  /** Rushing air that grows with speed. */
+  setWind(speed: number) {
+    const ctx = this.ctx;
+    if (!this.wind) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      this.windFilter = ctx.createBiquadFilter();
+      this.windFilter.type = 'bandpass';
+      this.windFilter.Q.value = 0.6;
+      this.wind = ctx.createGain();
+      this.wind.gain.value = 0;
+      src.connect(this.windFilter).connect(this.wind).connect(this.master);
+      src.start();
+    }
+    const t = ctx.currentTime;
+    const k = Math.min(1, speed / 25);
+    this.wind.gain.setTargetAtTime(k * k * 0.35, t, 0.2);
+    this.windFilter!.frequency.setTargetAtTime(300 + k * 1500, t, 0.2);
+  }
+
+  /** Crash into a tree / rock. */
+  thud() {
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    o.frequency.setValueAtTime(140, t);
+    o.frequency.exponentialRampToValueAtTime(35, t + 0.3);
+    const g = this.ctx.createGain();
+    this.env(g, t, 1.0, 0.002, 0.45);
+    o.connect(g).connect(this.master);
+    o.start(t);
+    o.stop(t + 0.5);
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.noise;
+    const lp = this.ctx.createBiquadFilter();
+    lp.frequency.value = 1800;
+    const ng = this.ctx.createGain();
+    this.env(ng, t, 0.8, 0.002, 0.3);
+    s.connect(lp).connect(ng).connect(this.master);
+    s.start(t, Math.random());
+    s.stop(t + 0.4);
+  }
+
+  /** Wet squelch when rolling into mud. */
+  squelch() {
+    const t = this.ctx.currentTime;
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.noise;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 5;
+    bp.frequency.setValueAtTime(300, t);
+    bp.frequency.exponentialRampToValueAtTime(900, t + 0.25);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.9, 0.01, 0.3);
+    s.connect(bp).connect(g).connect(this.master);
+    s.start(t, Math.random());
+    s.stop(t + 0.4);
   }
 
   /** Per-frame mix update from gameplay state. */

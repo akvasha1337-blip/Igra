@@ -1,5 +1,5 @@
-// One input layer: keyboard, touch/mouse and gamepad all map to the same actions.
-import type { Side } from './Rhythm';
+// One input layer for keyboard, mouse, touch, device tilt and gamepad.
+import type { Side } from './Cadence';
 
 export interface InputHandlers {
   pedal(side: Side, perfMs: number): void;
@@ -9,16 +9,34 @@ export interface InputHandlers {
 }
 
 export class Input {
+  /** Accumulated mouse-look yaw (radians) since last read: PC steering. */
+  private yawDelta = 0;
+  private pitchDelta = 0;
+  /** -1..1 analogue steering from tilt, touch drag, gamepad or keys. */
+  private tiltAxis = 0;
+  private dragAxis = 0;
+  private padAxis = 0;
+  private keyAxis = 0;
+  private mouseAxis = 0;
+  private keys = new Set<string>();
   private keyLook = false;
   private touchLook = false;
   private padLook = false;
+  private padPrev: boolean[] = [];
+  private drag: { id: number; x0: number; active: boolean } | null = null;
+  private tiltNeutral: number | null = null;
+  tiltActive = false;
+  sensitivity = 1;
+  locked = false;
+  onUnlock: () => void = () => {};
+
   get lookBack() {
     return this.keyLook || this.touchLook || this.padLook;
   }
-  private padPrev: boolean[] = [];
 
-  constructor(surface: HTMLElement, private h: InputHandlers) {
+  constructor(private surface: HTMLElement, private h: InputHandlers) {
     window.addEventListener('keydown', (e) => {
+      this.keys.add(e.code);
       if (e.repeat) return;
       switch (e.code) {
         case 'KeyA': case 'ArrowLeft': h.pedal('L', e.timeStamp); e.preventDefault(); break;
@@ -30,15 +48,98 @@ export class Input {
       }
     });
     window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
       if (e.code === 'KeyC' || e.code === 'ArrowDown' || e.code === 'KeyS') this.keyLook = false;
     });
+
     surface.addEventListener('pointerdown', (e) => {
       if ((e.target as HTMLElement).closest('[data-ui]')) return;
       e.preventDefault();
+      if (e.pointerType === 'mouse') {
+        // PC: left button = left pedal, right button = right pedal; mouse movement steers.
+        if (!this.locked) this.requestLock();
+        h.pedal(e.button === 2 ? 'R' : 'L', e.timeStamp);
+        return;
+      }
       const r = surface.getBoundingClientRect();
       h.pedal(e.clientX - r.left < r.width / 2 ? 'L' : 'R', e.timeStamp);
+      if (!this.drag) this.drag = { id: e.pointerId, x0: e.clientX, active: false };
     });
+    surface.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse') {
+        if (this.locked) {
+          this.yawDelta += e.movementX * 0.0028 * this.sensitivity;
+          this.pitchDelta += e.movementY * 0.0022 * this.sensitivity;
+        } else {
+          const r = surface.getBoundingClientRect();
+          const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+          this.mouseAxis = Math.abs(nx) < 0.12 ? 0 : Math.sign(nx) * Math.min(1, (Math.abs(nx) - 0.12) / 0.7);
+        }
+        return;
+      }
+      if (!this.drag || e.pointerId !== this.drag.id) return;
+      const dx = e.clientX - this.drag.x0;
+      if (Math.abs(dx) > 14) this.drag.active = true;
+      if (this.drag.active) this.dragAxis = Math.max(-1, Math.min(1, dx / (surface.clientWidth * 0.22)));
+    });
+    const end = (e: PointerEvent) => {
+      if (this.drag && e.pointerId === this.drag.id) {
+        this.drag = null;
+        this.dragAxis = 0;
+      }
+    };
+    surface.addEventListener('pointerup', end);
+    surface.addEventListener('pointercancel', end);
+    surface.addEventListener('mouseleave', () => (this.mouseAxis = 0));
     surface.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('pointerlockchange', () => {
+      const was = this.locked;
+      this.locked = document.pointerLockElement === surface;
+      if (was && !this.locked) this.onUnlock();
+    });
+
+    window.addEventListener('deviceorientation', (e) => this.onTilt(e));
+  }
+
+  requestLock() {
+    try {
+      const p = (this.surface as any).requestPointerLock?.();
+      if (p && p.catch) p.catch(() => {});
+    } catch {
+      /* not allowed here: fall back to mouse-position steering */
+    }
+  }
+
+  releaseLock() {
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** Must be called from a click/tap: iOS asks permission for motion sensors. */
+  async enableTilt() {
+    const D = (window as any).DeviceOrientationEvent;
+    try {
+      if (D && typeof D.requestPermission === 'function') await D.requestPermission();
+    } catch {
+      /* refused or not available (e.g. inside a sandboxed frame): drag steering still works */
+    }
+    this.tiltNeutral = null;
+  }
+
+  private onTilt(e: DeviceOrientationEvent) {
+    if (e.gamma == null || e.beta == null) return;
+    const angle = (screen.orientation?.angle ?? (window as any).orientation ?? 0) as number;
+    // left/right tilt in the current screen orientation
+    let tilt = angle === 90 ? e.beta : angle === -90 || angle === 270 ? -e.beta : e.gamma;
+    if (this.tiltNeutral === null) this.tiltNeutral = tilt;
+    tilt -= this.tiltNeutral;
+    this.tiltActive = true;
+    const dead = 3;
+    const v = Math.abs(tilt) < dead ? 0 : Math.sign(tilt) * (Math.abs(tilt) - dead);
+    this.tiltAxis = Math.max(-1, Math.min(1, (v / 28) * this.sensitivity));
+  }
+
+  recentreTilt() {
+    this.tiltNeutral = null;
   }
 
   bindLookBackButton(el: HTMLElement) {
@@ -50,10 +151,26 @@ export class Input {
     el.addEventListener('pointerleave', off);
   }
 
-  /** Gamepads must be polled. LT/RT = pedals, B/LB hold = look back, Start = pause, A = confirm. */
+  /** Read and clear mouse-look deltas. */
+  takeMouseLook(): { yaw: number; pitch: number } {
+    const r = { yaw: this.yawDelta, pitch: this.pitchDelta };
+    this.yawDelta = this.pitchDelta = 0;
+    return r;
+  }
+
+  /** Analogue steering, -1 (left) .. 1 (right). */
+  steerAxis(): number {
+    this.keyAxis = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
+    const sources = [this.dragAxis, this.padAxis, this.keyAxis, this.locked ? 0 : this.mouseAxis];
+    const strongest = sources.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
+    return strongest !== 0 ? strongest : this.tiltAxis;
+  }
+
+  /** Gamepads must be polled. LT/RT = pedals, left stick = steer, B/LB hold = look back, Start = pause, A = confirm. */
   pollGamepads() {
     const pads = navigator.getGamepads?.() ?? [];
     let look = false;
+    let axis = 0;
     for (const gp of pads) {
       if (!gp) continue;
       const pressed = (i: number) => !!gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.5);
@@ -70,7 +187,10 @@ export class Input {
       if (edge(9)) this.h.pause();
       if (edge(0)) this.h.confirm();
       if (pressed(1) || pressed(4)) look = true;
+      const x = gp.axes[0] ?? 0;
+      if (Math.abs(x) > 0.15) axis = x;
     }
     this.padLook = look;
+    this.padAxis = axis;
   }
 }

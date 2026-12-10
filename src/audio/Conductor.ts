@@ -1,7 +1,11 @@
 // The single source of truth for rhythm timing: AudioContext.currentTime.
 // A lookahead scheduler (Chris Wilson's "A Tale of Two Clocks" pattern) pushes beats into the
 // future; music and judging both read the same beat list. Tempo changes only land on bar lines.
-import type { Beat } from '../game/Rhythm';
+export interface Beat {
+  index: number;
+  time: number;
+  spb: number;
+}
 
 export class Conductor {
   bpm = 90;

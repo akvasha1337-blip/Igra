@@ -1,8 +1,8 @@
 # DOWNHILL (working title)
 
-Rhythm-pedal survival horror on a mountain bike. You flee downhill through an endless, seeded, foggy forest while **The Hollow**, a towering bark-and-bone thing, crashes through the trees behind you. Pedal by tapping **left / right in time with the music**: on beat you speed up, off beat you slow down and it closes in.
+First-person survival horror on a mountain bike. You ride down an endless, seeded, open forest mountainside while a huge blob of flesh hauls itself after you. Pedal by tapping **left / right in your own rhythm**; steer by **tilting the phone** or **looking with the mouse**.
 
-Web-first: Three.js + TypeScript + Vite. All music and sound are synthesized at runtime with the Web Audio API (no assets yet), so the build is ~150 KB gzipped.
+Web-first: Three.js + TypeScript + Vite. All music and sound are synthesized at runtime (Web Audio), no asset files.
 
 ## Run
 
@@ -10,30 +10,31 @@ Web-first: Three.js + TypeScript + Vite. All music and sound are synthesized at 
 npm install
 npm run dev      # http://localhost:5173 (also on your LAN for phone testing)
 npm run build    # typecheck + production build into dist/
-npm test         # unit tests (rhythm judge, track generator)
+npm test         # unit tests (cadence model, terrain generator)
 ```
 
-URL params: `?seed=any-text` (shareable run), `?debug` (overlay), `?bot=perfect|sloppy|idle` (autopilot for testing).
+URL params: `?seed=any-text`, `?debug` (overlay), `?bot=ride|idle` (autopilot for testing).
 
 ## Controls
 
-| Action | Keyboard | Touch | Gamepad |
+| Action | Phone | PC | Gamepad |
 |---|---|---|---|
-| Pedal left / right (alternate, on the beat) | A / D or ← / → | tap left / right half | LT / RT |
-| Look back (hold) | C or ↓ | LOOK BACK button | B / LB |
-| Pause | Esc / P | II button | Start |
-| Debug overlay | ` | | |
+| Pedal (alternate L/R, any steady rhythm) | tap left / right half | left / right mouse button, or A / D | LT / RT |
+| Steer | tilt the phone, or drag a finger sideways | move the mouse (click to capture it), or Q / E | left stick |
+| Look back (hold) | LOOK BACK button | C | B / LB |
+| Pause | II button | Esc | Start |
 
-## What's in this build (Milestones 1 + 2)
+## What's in this build
 
-- **Conductor** on `AudioContext.currentTime` with a lookahead scheduler; tempo changes only on bar lines. BPM starts at 60 (one stroke per second) and rises to 100 with distance.
-- **Rhythm judge** (pure, unit-tested): Perfect ±100 ms, Good ±200 ms (assist ±140/±280), same-foot = miss, skipped beats = miss, 3 misses in a row = stall. Taps are timestamped from the input event and mapped to the audio clock via `getOutputTimestamp()`, plus a learned offset: the game adapts to your device latency within a few strokes and saves it after each run.
-- **Flow meter → Adrenaline** (6 s: bigger boosts, half-time pedalling allowed, creature drops back).
-- **Procedural music**: kick/taiko/hats/rim, bass, detuned pads, eerie bells with delay, drone, horror cluster. Stems crossfade with tension (creature distance) and flow.
-- **Track**: seeded endless trail from integrated noise-driven curvature and grade, chunked 100 m terrain strips with vertex colours, Poisson-disk instanced pines, dead trees, rocks, and props (abandoned bikes, signs, tents). The forest gets darker and deader with distance.
-- **The Hollow**: distance-driven pursuit, rubber-banded so a perfect streak always gains ground. Far = tree snaps; mid = glimpses in the fog + whispers; close = heartbeat, red vignette, detuned music, positional HRTF breathing. Lunge event warns with silence first. Caught < 8 m for 1.5 s = grab, cut to black, silence.
-- Keyboard, touch and gamepad through one input layer; pause on tab blur with clock-safe resume.
+- **Free-rhythm pedalling**: no beat judging. Alternating strokes push; a consistent cadence (whatever tempo) counts as SMOOTH and pushes 30% harder; same foot twice clunks; frantic mashing has diminishing returns. The music tempo follows your cadence.
+- **Physics**: gravity along the slope (uphill slows you, downhill builds momentum and makes pedalling more effective), trails slightly faster than off-road, mud and bushes slow you, trees/rocks/logs crash you for 1.6 s.
+- **Open terrain**: steep mountainside (grade ~0.2 to 0.5) with an endless set of meandering trails that fork and merge, plus wider fire roads. Ride anywhere.
+- **Nature**: pines, birches, dead trees, bushes, ferns, grass, rocks, fallen logs, mud puddles, fireflies, abandoned bikes / signs / tents. Gets darker and deader as you descend.
+- **First person**: handlebars, gloves, forearms, fork, front wheel, bar-mounted lamp; body rocks with each stroke; lean into turns.
+- **The creature**: a bloated mass of wet flesh with a ring of teeth, blind milky eyes and reaching pseudopods, re-deformed every frame. It follows your exact path. Heard far away, glimpsed in the fog, heartbeat and colour drain up close, silence before it lunges.
+- **Retro look**: low internal resolution, hard pixels, ordered dithering, posterised colour (toggle in settings).
 
-## Not built yet (next milestones)
+## Known limits
 
-Steering and obstacles, jumps / bunny hop, crashes, trail forks, biomes with distinct scenery, headlamp battery, composed music stems, PWA install + Electron/Capacitor packaging, settings for steering modes, performance profiling on real mid-range Android.
+- Tilt steering does not work inside the claude.ai artifact viewer (the sandbox blocks motion sensors); drag-to-steer works there. Tilt works when hosted normally (e.g. GitHub Pages, `npm run dev`).
+- Not yet profiled on a real mid-range phone.

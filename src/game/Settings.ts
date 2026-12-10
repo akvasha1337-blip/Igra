@@ -1,13 +1,12 @@
 export interface Settings {
-  offsetMs: number; // added to every tap: positive if your taps register late
-  assist: boolean; // wider timing windows
+  sensitivity: number; // steering sensitivity (tilt / mouse)
+  retro: boolean; // pixelated, dithered look
   showDistance: boolean;
-  beatGuide: boolean; // off = "hardcore" audio-only
   haptics: boolean;
 }
 
-const KEY = 'downhill.settings.v1';
-const DEFAULTS: Settings = { offsetMs: 0, assist: false, showDistance: false, beatGuide: true, haptics: true };
+const KEY = 'downhill.settings.v2';
+const DEFAULTS: Settings = { sensitivity: 1, retro: true, showDistance: false, haptics: true };
 
 export function loadSettings(): Settings {
   try {
@@ -26,11 +25,15 @@ export function saveSettings(s: Settings) {
 }
 
 export function loadBest(): number {
-  return Number(localStorage.getItem('downhill.best') || 0);
+  try {
+    return Number(localStorage.getItem('downhill.best2') || 0);
+  } catch {
+    return 0;
+  }
 }
 export function saveBest(m: number) {
   try {
-    localStorage.setItem('downhill.best', String(Math.floor(m)));
+    localStorage.setItem('downhill.best2', String(Math.floor(m)));
   } catch {
     /* ignore */
   }

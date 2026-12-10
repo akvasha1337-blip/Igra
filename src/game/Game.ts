@@ -1,101 +1,115 @@
-// Game orchestration: run state, rhythm -> speed, creature pursuit, camera, HUD.
+// Game orchestration: first-person free ride down an open mountainside, chased by the blob.
 import * as THREE from 'three';
 import { AudioEngine } from '../audio/AudioEngine';
+import { Retro } from '../core/Retro';
 import { clamp, dailySeedString, lerp, randomSeedString, seedFromString } from '../core/rng';
+import { Cadence, Side } from './Cadence';
+import { Forest, Obstacle } from './Forest';
 import { Input } from './Input';
-import { CreatureModel, RiderModel } from './Models';
-import { ASSIST_WINDOWS, DEFAULT_WINDOWS, JudgeResult, RhythmJudge, Side } from './Rhythm';
+import { BlobModel, Cockpit } from './Models';
 import { loadBest, loadSettings, saveBest, saveSettings, Settings } from './Settings';
-import { Track } from './Track';
-import { World } from './World';
+import { Terrain } from './Terrain';
 
 type State = 'title' | 'playing' | 'paused' | 'dying' | 'dead';
-type BotMode = 'perfect' | 'sloppy' | 'idle' | 'laggy' | null;
+type BotMode = 'ride' | 'idle' | null;
 
 // ---- tuning ----
-const START_BPM = 60; // one pedal stroke per second
-const MAX_BPM = 100;
-const BPM_STEP_EVERY_M = 400; // +4 BPM per 400 m
-const DRAG = 0.008; // quadratic air/rolling drag
-const ROLL = 0.3; // constant rolling resistance (m/s^2)
-const GRAVITY_K = 9.8 * 0.5; // fraction of gravity that converts to forward accel on the grade
-const IMPULSE = { perfect: 1.5, good: 1.1, miss: -0.9, skipped: -0.2, stall: -2.0 };
+const G_K = 9.8 * 0.55; // share of gravity along the slope that reaches the wheels
+const DRAG = 0.0055; // air, v^2
+const ROLL_TRAIL = 0.22;
+const ROLL_OFFROAD = 0.4; // barely slower off-trail
+const TRAIL_BONUS = 0.18; // a little extra flow on packed dirt
+const ROLL_MUD = 1.3; // plus extra drag below: slows you hard at speed, never traps you
+const ROLL_BUSH = 1.2;
+const PUSH = 0.75; // m/s per full pedal stroke
+const MAX_SPEED = 30;
 const CREATURE_START = 50;
-const CATCH_DIST = 8;
-const CATCH_TIME = 1.5;
-const COUNT_IN_BEATS = 4;
+const CATCH_DIST = 6;
+const CATCH_TIME = 1.2;
+const CRASH_TIME = 1.6;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
+interface Crumb {
+  x: number;
+  z: number;
+  arc: number;
+}
+
 export class Game {
   private renderer: THREE.WebGLRenderer;
+  private retro: Retro;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(65, 1, 0.1, 400);
-  private hemi = new THREE.HemisphereLight(0x3a4660, 0x0b0d08, 1.2);
-  private moon = new THREE.DirectionalLight(0x8090b0, 0.5);
-  private fog = new THREE.FogExp2(0x1c222b, 0.03);
+  private camera = new THREE.PerspectiveCamera(78, 1, 0.05, 260);
+  private hemi = new THREE.HemisphereLight(0x5a6a88, 0x0b0d08, 0.9);
+  private moon = new THREE.DirectionalLight(0x8090b8, 0.45);
+  private fog = new THREE.FogExp2(0x121722, 0.03);
   private audio: AudioEngine | null = null;
-  private judge: RhythmJudge;
+  private cadence = new Cadence();
   private input: Input;
   private settings: Settings = loadSettings();
-  private track: Track;
-  private world: World;
-  private rider = new RiderModel();
-  private creature = new CreatureModel();
-  private ghost = new CreatureModel(); // glimpses in the fog ahead / to the side
-  private sample = Track.newSample();
-  private sample2 = Track.newSample();
+  private terrain: Terrain;
+  private forest: Forest;
+  private cockpit = new Cockpit();
+  private blob = new BlobModel();
+  private ghost = new BlobModel();
+  private fireflies: THREE.Points;
 
   state: State = 'title';
   seedStr = '';
   private bot: BotMode = null;
-  private botLastBeat = -1;
+  private botNext = 0;
+  private botSide: Side = 'L';
+  private botAxis: number | null = null;
   private debugOn = false;
 
-  // run state
-  s = 0;
-  v = 6;
+  // rider
+  x = 0;
+  z = 0;
+  yaw = 0; // heading; 0 = +z = downhill
+  private lookYaw = 0; // where the mouse is looking (PC); the bike turns toward it
+  private pitch = -0.12;
+  private lookBackT = 0;
+  v = 0;
   private pendingBoost = 0;
+  private turnRate = 0;
+  private crashT = 0;
+  private inMud = false;
+  private inBush = false;
+  private onTrail = true;
+  private grade = 0;
+  arc = 0; // total path length ridden
+  private crumbs: Crumb[] = [];
+  private startH = 0;
+
+  // creature
   creatureDist = CREATURE_START;
   creatureSpeed = 0;
   private catchTimer = 0;
-  private runTime = 0;
-  private flow = 0;
-  private adrenalineT = 0;
-  private combo = 0;
-  private missStreak = 0;
-  private counts = { perfect: 0, good: 0, miss: 0 };
-  private offsets: number[] = [];
-  private lastOffset = 0;
-  /** Learned latency (s): drifts toward the player's average early/late so device lag is compensated automatically. */
-  private autoOffset = 0;
-  private totalOffset() {
-    return this.settings.offsetMs / 1000 + this.autoOffset;
-  }
-  private shake = 0;
-  private wobble = 0;
-  private strokes = 0;
-  private dyingT = 0;
-  private nextGlimpse = 12;
-  private glimpseT = 0;
-  private nextSnap = 3;
-  private nextHeart = 0;
   private lungeState: 'none' | 'silent' | 'lunge' = 'none';
   private lungeT = 0;
   private nextLunge = 25;
+  private nextGlimpse = 14;
+  private glimpseT = 0;
+  private nextSnap = 3;
+  private nextHeart = 0;
+
+  // feel
+  private runTime = 0;
+  private flow = 0;
+  private adrenalineT = 0;
+  private strokes = 0;
+  private crashes = 0;
+  private shake = 0;
+  private dyingT = 0;
   private judgeTimer = 0;
-  private stutter = 0;
   private fps = 60;
-  private camPos = new THREE.Vector3();
-  private camLook = new THREE.Vector3();
-  private tmp = new THREE.Vector3();
-  private tmp2 = new THREE.Vector3();
-  private basis = new THREE.Matrix4();
   private lastFrame = performance.now();
+  private time = 0;
 
   private el = {
-    hud: $('hud'), dist: $('dist'), speed: $('speed'), cdist: $('cdist'), judge: $('judge'), countdown: $('countdown'),
-    markerL: $('markerL'), markerR: $('markerR'), flowBar: $('flowBar'), combo: $('combo'), vignette: $('vignette'),
+    hud: $('hud'), dist: $('dist'), speed: $('speed'), cdist: $('cdist'), judge: $('judge'),
+    cadence: $('cadence'), flowBar: $('flowBar'), vignette: $('vignette'), lockHint: $('lockHint'),
     flash: $('flash'), debug: $('debug'), black: $('black'), title: $('titleScreen'), pause: $('pauseScreen'),
     dead: $('deadScreen'), deadStats: $('deadStats'), calib: $('calib'), seedInfo: $('seedInfo'), lookBtn: $('lookBtn'),
   };
@@ -106,30 +120,40 @@ export class Game {
     this.debugOn = params.has('debug');
     this.seedStr = params.get('seed') || randomSeedString();
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: window.devicePixelRatio < 2, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(1);
+    this.renderer.info.autoReset = false;
+    this.retro = new Retro(this.renderer);
+    this.retro.enabled = this.settings.retro;
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(this.fog.color);
-    this.scene.add(this.hemi, this.moon, this.rider.root, this.creature.root, this.ghost.root);
-    this.moon.position.set(-30, 60, -20);
+    this.moon.position.set(-30, 60, 20);
+    this.cockpit.eye.add(this.camera);
+    this.scene.add(this.hemi, this.moon, this.cockpit.root, this.blob.root, this.ghost.root);
     this.ghost.root.visible = false;
+    this.blob.root.visible = false;
+    this.fireflies = this.makeFireflies();
+    this.scene.add(this.fireflies);
 
-    this.track = new Track(seedFromString(this.seedStr));
-    this.world = new World(this.track);
-    this.scene.add(this.world.root);
-    this.world.prime(0);
+    this.terrain = new Terrain(seedFromString(this.seedStr));
+    this.forest = new Forest(this.terrain);
+    this.scene.add(this.forest.root);
+    this.spawn();
+    this.forest.update(this.x, this.z, 9);
 
-    this.judge = new RhythmJudge(() => this.audio?.conductor.beats ?? []);
     this.input = new Input(document.getElementById('app')!, {
       pedal: (side, t) => this.onPedal(side, t),
       pause: () => (this.state === 'playing' ? this.pauseGame() : this.state === 'paused' ? this.resume() : undefined),
       confirm: () => {
-        if (this.state === 'title') this.startRun(this.seedStr);
-        else if (this.state === 'dead') this.startRun(this.seedStr);
+        if (this.state === 'title' || this.state === 'dead') this.startRun(this.seedStr);
         else if (this.state === 'paused') this.resume();
       },
       toggleDebug: () => (this.debugOn = !this.debugOn),
     });
+    this.input.sensitivity = this.settings.sensitivity;
+    this.input.onUnlock = () => {
+      if (this.state === 'playing' && !this.bot) this.pauseGame();
+    };
     this.input.bindLookBackButton(this.el.lookBtn);
     this.bindUi();
     window.addEventListener('resize', () => this.resize());
@@ -137,29 +161,50 @@ export class Game {
       if (document.hidden && this.state === 'playing') this.pauseGame();
     });
     this.resize();
-    this.placeIdleCamera();
     (window as any).__game = this; // for automated tests and console tinkering
     requestAnimationFrame(() => this.frame());
+  }
+
+  private makeFireflies(): THREE.Points {
+    const n = 140;
+    const pos = new Float32Array(n * 3);
+    for (let i = 0; i < n * 3; i++) pos[i] = (Math.random() - 0.5) * 60;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const m = new THREE.PointsMaterial({ color: 0xd9ff8a, size: 0.07, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
+    const p = new THREE.Points(g, m);
+    p.frustumCulled = false;
+    return p;
   }
 
   // ---------------- UI ----------------
   private bindUi() {
     const s = this.settings;
-    const chk = (id: string, key: 'assist' | 'beatGuide' | 'showDistance' | 'haptics') => {
+    const chk = (id: string, key: 'retro' | 'showDistance' | 'haptics', after?: () => void) => {
       const el = $<HTMLInputElement>(id);
       el.checked = s[key];
-      el.addEventListener('change', () => { s[key] = el.checked; saveSettings(s); });
+      el.addEventListener('change', () => {
+        s[key] = el.checked;
+        saveSettings(s);
+        after?.();
+      });
     };
-    chk('optAssist', 'assist');
-    chk('optGuide', 'beatGuide');
+    chk('optRetro', 'retro', () => (this.retro.enabled = s.retro));
     chk('optDist', 'showDistance');
     chk('optHaptics', 'haptics');
-    const off = $<HTMLInputElement>('optOffset');
-    const offVal = $('optOffsetVal');
-    const syncOff = () => { off.value = String(s.offsetMs); offVal.textContent = String(s.offsetMs); };
-    syncOff();
-    off.addEventListener('input', () => { s.offsetMs = Number(off.value); syncOff(); saveSettings(s); });
-    this.syncOffsetUi = syncOff;
+    const sens = $<HTMLInputElement>('optSens');
+    const sensVal = $('optSensVal');
+    const sync = () => {
+      sens.value = String(s.sensitivity);
+      sensVal.textContent = s.sensitivity.toFixed(1);
+    };
+    sync();
+    sens.addEventListener('input', () => {
+      s.sensitivity = Number(sens.value);
+      this.input.sensitivity = s.sensitivity;
+      sync();
+      saveSettings(s);
+    });
 
     $('btnRide').addEventListener('click', () => this.startRun(new URLSearchParams(location.search).get('seed') || randomSeedString()));
     $('btnDaily').addEventListener('click', () => this.startRun(dailySeedString()));
@@ -168,10 +213,12 @@ export class Game {
     $('btnRetry').addEventListener('click', () => this.startRun(this.seedStr));
     $('btnNew').addEventListener('click', () => this.startRun(randomSeedString()));
     $('btnMenu').addEventListener('click', () => this.toTitle());
-    $('pauseBtn').addEventListener('click', (e) => { e.stopPropagation(); this.pauseGame(); });
+    $('pauseBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.pauseGame();
+    });
     this.el.seedInfo.textContent = `Best: ${loadBest()} m`;
   }
-  private syncOffsetUi = () => {};
 
   private show(screen: 'title' | 'pause' | 'dead' | null) {
     this.el.title.classList.toggle('hidden', screen !== 'title');
@@ -182,6 +229,7 @@ export class Game {
   private toTitle() {
     this.audio?.stopRun();
     this.audio?.cut();
+    this.input.releaseLock();
     this.state = 'title';
     this.el.hud.classList.add('hidden');
     this.el.black.classList.add('hidden');
@@ -190,58 +238,73 @@ export class Game {
   }
 
   // ---------------- run lifecycle ----------------
+  private spawn() {
+    this.z = 8;
+    this.x = this.terrain.trailCentre(0, this.z);
+    this.yaw = this.lookYaw = Math.atan2(this.terrain.trailCentre(0, this.z + 6) - this.x, 6);
+    this.startH = this.terrain.height(this.x, this.z);
+    this.crumbs = [];
+    this.arc = 0;
+    // a short history uphill so the creature has somewhere to be at the start
+    for (let k = 70; k > 0; k--) this.crumbs.push({ x: this.terrain.trailCentre(0, this.z - k), z: this.z - k, arc: -k });
+    this.crumbs.push({ x: this.x, z: this.z, arc: 0 });
+  }
+
   async startRun(seedStr: string) {
     if (!this.audio) this.audio = new AudioEngine();
-    await this.audio.unlock();
+    const unlock = this.audio.unlock();
+    this.input.enableTilt();
+    if (!this.bot && matchMedia('(pointer: fine)').matches) this.input.requestLock();
+    await unlock;
     this.audio.fadeIn();
     this.seedStr = seedStr;
-    this.track = new Track(seedFromString(seedStr));
-    this.world.reset(this.track);
-    this.world.prime(0);
-    this.s = 0;
-    this.v = 6;
+    this.terrain = new Terrain(seedFromString(seedStr));
+    this.forest.reset(this.terrain);
+    this.spawn();
+    this.forest.update(this.x, this.z, 25);
+    this.v = 3;
     this.pendingBoost = 0;
+    this.pitch = -0.12;
+    this.turnRate = 0;
+    this.crashT = 0;
+    this.crashes = 0;
     this.creatureDist = CREATURE_START;
     this.catchTimer = 0;
     this.runTime = 0;
     this.flow = 0;
     this.adrenalineT = 0;
-    this.combo = 0;
-    this.missStreak = 0;
-    this.counts = { perfect: 0, good: 0, miss: 0 };
-    this.offsets = [];
-    this.shake = 0;
-    this.wobble = 0;
     this.strokes = 0;
+    this.shake = 0;
     this.nextGlimpse = 14;
     this.nextSnap = 2;
     this.nextLunge = 25;
     this.lungeState = 'none';
-    this.botLastBeat = -1;
-    this.creature.reach = 0;
+    this.blob.reach = 0;
     this.ghost.root.visible = false;
-    this.judge.windows = this.settings.assist ? { ...ASSIST_WINDOWS } : { ...DEFAULT_WINDOWS };
-    this.judge.reset(COUNT_IN_BEATS);
+    this.cadence.reset();
     this.audio.creatureSilenced = false;
     this.audio.adrenaline = false;
-    this.audio.conductor.targetBpm = START_BPM;
-    this.audio.startRun(START_BPM);
+    this.audio.conductor.targetBpm = 60;
+    this.audio.startRun(60);
     this.state = 'playing';
     this.show(null);
     this.el.hud.classList.remove('hidden');
     this.el.black.classList.add('hidden');
-    this.snapCamera();
+    this.flashJudge('PEDAL', 'smooth', 1.2);
   }
 
   private pauseGame() {
     if (this.state !== 'playing' || !this.audio) return;
     this.state = 'paused';
-    this.audio.ctx.suspend(); // freezes the audio clock, so beats stay in sync on resume
+    this.audio.ctx.suspend();
+    this.input.releaseLock();
     this.show('pause');
   }
 
   private async resume() {
     if (this.state !== 'paused' || !this.audio) return;
+    if (matchMedia('(pointer: fine)').matches) this.input.requestLock();
+    this.input.recentreTilt();
     await this.audio.ctx.resume();
     this.state = 'playing';
     this.show(null);
@@ -252,125 +315,62 @@ export class Game {
     this.state = 'dying';
     this.dyingT = 0;
     this.audio.roar(1);
-    this.creature.reach = 1;
+    this.blob.reach = 1;
   }
 
   private finishDeath() {
     if (!this.audio) return;
     this.audio.cut();
+    this.input.releaseLock();
     this.state = 'dead';
     this.el.black.classList.remove('hidden');
     this.el.hud.classList.add('hidden');
-    if (Math.abs(this.autoOffset) > 0.005) {
-      this.settings.offsetMs = clamp(Math.round(this.settings.offsetMs + this.autoOffset * 1000), -300, 300);
-      this.autoOffset = 0;
-      saveSettings(this.settings);
-      this.syncOffsetUi();
-    }
     const best = loadBest();
-    const isBest = this.s > best;
-    if (isBest) saveBest(this.s);
-    const hits = this.counts.perfect + this.counts.good + this.counts.miss;
-    const pct = hits ? Math.round((this.counts.perfect / hits) * 100) : 0;
+    const isBest = this.arc > best;
+    if (isBest) saveBest(this.arc);
+    const drop = Math.max(0, this.startH - this.terrain.height(this.x, this.z));
     this.el.deadStats.innerHTML =
-      `<div><b>${Math.floor(this.s)} m</b> in ${this.runTime.toFixed(1)} s ${isBest ? '<span class="red">NEW BEST</span>' : `(best ${best} m)`}</div>` +
-      `<div>Perfect ${this.counts.perfect} &middot; Good ${this.counts.good} &middot; Miss ${this.counts.miss} &middot; ${pct}% perfect</div>` +
+      `<div><b>${Math.floor(this.arc)} m</b> ridden in ${this.runTime.toFixed(1)} s ${isBest ? '<span class="red">NEW BEST</span>' : `(best ${best} m)`}</div>` +
+      `<div>${Math.round(drop)} m of descent &middot; ${this.strokes} pedal strokes &middot; ${this.crashes} crashes</div>` +
       `<div class="small">Seed: ${this.seedStr}</div>`;
-    const recent = this.offsets.slice(-40);
-    this.el.calib.innerHTML = '';
-    if (recent.length >= 12) {
-      const sorted = [...recent].sort((a, b) => a - b);
-      const med = Math.round(sorted[Math.floor(sorted.length / 2)]);
-      if (Math.abs(med) >= 10) {
-        this.el.calib.innerHTML = `Your hits were on average ${Math.abs(med)} ms ${med > 0 ? 'late' : 'early'}. <button data-ui id="btnCal">Calibrate</button>`;
-        $('btnCal').addEventListener('click', () => {
-          this.settings.offsetMs = clamp(this.settings.offsetMs - med, -200, 200);
-          saveSettings(this.settings);
-          this.syncOffsetUi();
-          this.el.calib.textContent = `Offset set to ${this.settings.offsetMs} ms.`;
-        });
-      } else this.el.calib.textContent = `Timing looks calibrated (median ${med} ms).`;
-    }
+    this.el.calib.textContent = '';
     setTimeout(() => this.state === 'dead' && this.show('dead'), 1200);
   }
 
-  // ---------------- rhythm ----------------
+  // ---------------- pedalling ----------------
   private onPedal(side: Side, perfMs: number) {
-    if (this.state === 'title' || this.state === 'dead') return;
     if (this.state !== 'playing' || !this.audio) return;
-    const t = this.audio.heardTime(perfMs) - this.settings.offsetMs / 1000;
-    this.applyJudgment(this.judge.tap(side, t));
+    if (this.crashT > 0) return;
+    const st = this.cadence.stroke(side, perfMs / 1000);
+    this.strokes++;
+    if (!st.alternated) {
+      this.audio.chainClunk();
+      this.flow = clamp(this.flow - 0.08, 0, 1);
+      return;
+    }
+    // downhill: easier to spin up; uphill: each stroke does less; very fast: pedals spin out
+    const slopeK = clamp(1 + this.grade * 1.6, 0.45, 1.6);
+    const spinOut = clamp(1 - this.v / (MAX_SPEED + 4), 0.15, 1);
+    const adren = this.adrenalineT > 0 ? 1.3 : 1;
+    this.pendingBoost += PUSH * st.power * slopeK * spinOut * adren * (1 + this.flow * 0.25);
+    this.flow = clamp(this.flow + (st.smooth ? 0.045 : 0.012), 0, 1);
+    this.audio.pedalClick(st.smooth);
+    if (this.settings.haptics) navigator.vibrate?.(8);
+    if (this.flow >= 1 && this.adrenalineT <= 0) {
+      this.adrenalineT = 6;
+      this.flow = 0;
+      this.audio.adrenaline = true;
+      this.flashJudge('ADRENALINE', 'adrenaline', 1.2);
+    }
   }
 
-  private applyJudgment(r: JudgeResult) {
-    if (!this.audio) return;
-    const adren = this.adrenalineT > 0;
-    if ((r.reason === 'hit' || r.reason === 'early' || r.reason === 'late') && Math.abs(r.offsetMs) < 400) {
-      this.autoOffset = clamp(this.autoOffset + (r.offsetMs / 1000) * 0.3, -0.4, 0.4);
-    }
-    const marker = r.side === 'L' ? this.el.markerL : r.side === 'R' ? this.el.markerR : null;
-    if (r.judgment === 'miss' && adren && r.reason === 'skipped' && r.beatIndex % 2 === 1) {
-      return; // Adrenaline allows half-time pedalling: odd skipped beats are free
-    }
-    if (r.judgment !== 'miss') {
-      this.strokes++;
-      this.combo++;
-      this.missStreak = 0;
-      this.offsets.push(r.offsetMs);
-      this.lastOffset = r.offsetMs;
-      const perfect = r.judgment === 'perfect';
-      this.counts[r.judgment]++;
-      this.pendingBoost += perfect ? IMPULSE.perfect * (1 + 0.3 * this.flow) * (adren ? 1.25 : 1) : IMPULSE.good;
-      this.flow = clamp(this.flow + (perfect ? 0.07 : 0.02), 0, 1);
-      this.audio.pedalClick(perfect);
-      this.flashJudge(perfect ? 'PERFECT' : 'GOOD', r.judgment);
-      if (perfect) this.pulse('rgba(190,230,255,0.10)');
-      marker?.classList.add('hit');
-      if (this.settings.haptics) navigator.vibrate?.(perfect ? 12 : 6);
-      if (this.flow >= 1 && !adren) this.triggerAdrenaline();
-    } else {
-      this.counts.miss++;
-      this.combo = 0;
-      this.missStreak++;
-      this.flow = clamp(this.flow - (r.reason === 'skipped' ? 0.12 : 0.25), 0, 1);
-      this.pendingBoost += r.reason === 'skipped' ? IMPULSE.skipped : IMPULSE.miss;
-      if (r.reason !== 'skipped') {
-        this.strokes++;
-        this.wobble = 1;
-        this.shake = Math.max(this.shake, 0.35);
-        this.audio.chainClunk();
-        if (this.settings.haptics) navigator.vibrate?.(50);
-        marker?.classList.add('bad');
-      }
-      this.stutter = 0.3;
-      if (this.missStreak === 3) {
-        this.pendingBoost += IMPULSE.stall;
-        this.flashJudge('STALL', 'stall');
-        this.audio.roar(0.6 + this.audio.tension * 0.4);
-        this.shake = 0.6;
-      } else {
-        this.flashJudge(r.reason === 'same-side' ? 'SAME FOOT' : r.reason === 'skipped' ? 'MISS' : r.reason === 'early' ? 'EARLY' : r.reason === 'late' ? 'LATE' : 'MISS', 'miss');
-        if (r.reason !== 'skipped' && this.audio.tension > 0.3 && Math.random() < 0.5) this.audio.roar(this.audio.tension * 0.6);
-      }
-      this.pulse('rgba(160,10,0,0.22)');
-    }
-    if (marker) setTimeout(() => marker.classList.remove('hit', 'bad'), 120);
-  }
-
-  private triggerAdrenaline() {
-    this.adrenalineT = 6;
-    this.flow = 0;
-    this.flashJudge('ADRENALINE', 'adrenaline');
-    if (this.audio) this.audio.adrenaline = true;
-  }
-
-  private flashJudge(text: string, cls: string) {
+  private flashJudge(text: string, cls: string, dur = 0.5) {
     const j = this.el.judge;
     j.textContent = text;
     j.className = cls;
     j.style.transition = 'none';
     j.style.opacity = '1';
-    this.judgeTimer = cls === 'adrenaline' || cls === 'stall' ? 1.0 : 0.35;
+    this.judgeTimer = dur;
   }
 
   private pulse(color: string) {
@@ -378,7 +378,10 @@ export class Game {
     f.style.transition = 'none';
     f.style.background = color;
     f.style.opacity = '1';
-    requestAnimationFrame(() => { f.style.transition = 'opacity 0.25s'; f.style.opacity = '0'; });
+    requestAnimationFrame(() => {
+      f.style.transition = 'opacity 0.35s';
+      f.style.opacity = '0';
+    });
   }
 
   // ---------------- main loop ----------------
@@ -387,77 +390,157 @@ export class Game {
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
+    this.time += dt;
     this.fps = lerp(this.fps, 1 / Math.max(dt, 1e-3), 0.05);
     this.input.pollGamepads();
+    this.renderer.info.reset();
 
     if (this.state === 'playing') this.updatePlaying(dt);
     else if (this.state === 'dying') this.updateDying(dt);
     else if (this.state === 'title') this.updateAttract(dt);
 
+    this.updateFireflies();
     this.updateHud(dt);
-    this.renderer.render(this.scene, this.camera);
+    const active = this.state === 'playing' || this.state === 'dying';
+    this.retro.tension = active ? this.audio?.tension ?? 0 : 0;
+    this.retro.render(this.scene, this.camera, this.time);
   }
 
   private updatePlaying(dt: number) {
     const audio = this.audio!;
     audio.conductor.tick();
-    const tNow = audio.heardTime(performance.now());
     this.runTime += dt;
+    if (this.bot) this.runBot();
 
-    if (this.bot) this.runBot(tNow);
-    for (const r of this.judge.update(tNow - this.totalOffset())) this.applyJudgment(r);
+    // ---- steering ----
+    const maxTurn = 2.4 / (1 + this.v / 10); // bikes turn slower at speed
+    const look = this.input.takeMouseLook();
+    let turn: number;
+    if (this.input.locked) {
+      // PC: you look where you want to go; the bike turns toward it
+      this.lookYaw += look.yaw;
+      this.pitch = clamp(this.pitch - look.pitch, -0.9, 0.5);
+      const diff = Math.atan2(Math.sin(this.lookYaw - this.yaw), Math.cos(this.lookYaw - this.yaw));
+      turn = clamp(diff * 4, -maxTurn, maxTurn);
+    } else {
+      const axis = this.botAxis ?? this.input.steerAxis();
+      turn = axis * maxTurn;
+      this.pitch = lerp(this.pitch, -0.12, dt * 2);
+    }
+    if (this.crashT > 0) turn = 0;
+    this.turnRate = lerp(this.turnRate, turn, Math.min(1, dt * 10));
+    this.yaw += this.turnRate * dt;
+    if (!this.input.locked) this.lookYaw = this.yaw;
 
-    // difficulty: tempo rises with distance (applied on the next bar line by the conductor)
-    audio.conductor.targetBpm = Math.min(MAX_BPM, START_BPM + Math.floor(this.s / BPM_STEP_EVERY_M) * 4);
+    // ---- physics ----
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    this.grade = this.terrain.gradeAlong(this.x, this.z, fx, fz);
+    this.onTrail = this.terrain.onTrail(this.x, this.z);
+    let mud = false;
+    let bush = false;
+    let hit: Obstacle | null = null;
+    for (const o of this.forest.nearby(this.x, this.z)) {
+      const d = Math.hypot(o.x - this.x, o.z - this.z);
+      if (o.kind === 'mud') {
+        if (d < o.r) mud = true;
+        continue;
+      }
+      if (o.kind === 'bush') {
+        if (d < o.r) bush = true;
+        continue;
+      }
+      if (d < o.r + 0.32) {
+        hit = o;
+        const k = (o.r + 0.33 - d) / (d || 1); // push out of the trunk
+        this.x -= (o.x - this.x) * k;
+        this.z -= (o.z - this.z) * k;
+      }
+    }
+    if (mud && !this.inMud) {
+      audio.squelch();
+      this.flashJudge('MUD', 'mud', 0.5);
+    }
+    this.inMud = mud;
+    this.inBush = bush;
+    if (hit && this.crashT <= 0) {
+      if (this.v > 5) this.crash();
+      else this.v *= 0.4;
+    }
 
-    // --- bike physics (arcade, along the spline) ---
-    const tr = this.track.sample(this.s, this.sample);
-    const release = this.pendingBoost * Math.min(1, dt * 8);
+    const release = this.pendingBoost * Math.min(1, dt * 7);
     this.pendingBoost -= release;
-    const accel = GRAVITY_K * tr.grade - (ROLL + DRAG * this.v * this.v);
-    this.v = Math.max(0, this.v + accel * dt + release);
-    this.s += this.v * dt;
-    this.world.update(this.s);
+    let roll = this.onTrail ? ROLL_TRAIL : ROLL_OFFROAD;
+    if (mud) roll += ROLL_MUD;
+    if (bush) roll += ROLL_BUSH;
+    const bonus = this.onTrail && this.grade > 0 ? TRAIL_BONUS : 0;
+    const accel = G_K * this.grade + bonus - (this.v > 0.05 ? roll : 0) - (DRAG + (mud ? 0.03 : 0) + (bush ? 0.015 : 0)) * this.v * this.v;
+    if (this.crashT > 0) {
+      this.crashT -= dt;
+      this.v = 0;
+      if (this.crashT <= 0) this.flashJudge('GO', 'smooth', 0.4);
+    } else {
+      this.v = clamp(this.v + accel * dt + release, 0, MAX_SPEED);
+    }
+    const step = this.v * dt;
+    this.x += fx * step;
+    this.z += fz * step;
+    this.arc += step;
+    const lastCrumb = this.crumbs[this.crumbs.length - 1];
+    if (this.arc - lastCrumb.arc > 0.75) {
+      this.crumbs.push({ x: this.x, z: this.z, arc: this.arc });
+      if (this.crumbs.length > 400) this.crumbs.shift();
+    }
+    this.forest.update(this.x, this.z, 1);
 
-    // --- adrenaline ---
     if (this.adrenalineT > 0) {
       this.adrenalineT -= dt;
       if (this.adrenalineT <= 0) audio.adrenaline = false;
     }
+    const spm = this.cadence.spm(performance.now() / 1000);
+    this.flow = Math.max(0, this.flow - dt * (spm > 0 ? 0.01 : 0.08));
+    // the music follows your own cadence (tempo changes land on bar lines)
+    audio.conductor.targetBpm = spm > 0 ? clamp(Math.round(spm / 4) * 4, 60, 140) : 60;
 
-    // --- creature pursuit (distance model, rubber-banded but always beatable by perfect play) ---
-    const bpm = audio.conductor.bpm;
-    const perfectCruise = Math.sqrt(Math.max(0, (IMPULSE.perfect * 1.15 * (bpm / 60) + GRAVITY_K * 0.1 - ROLL) / DRAG));
-    const aggression = lerp(7, 10, clamp(this.runTime / 20, 0, 1)) + this.runTime * 0.012;
-    let cs = Math.min(aggression, perfectCruise * 0.92);
-    if (this.creatureDist > 70) cs += (this.creatureDist - 70) * 0.15;
+    // ---- creature: always behind you, on your own path ----
+    const aggression = Math.min(22, lerp(8, 14, clamp(this.runTime / 30, 0, 1)) + this.runTime * 0.05);
+    let cs = aggression;
+    if (this.creatureDist > 45) cs += (this.creatureDist - 45) * 0.25; // never lets you get far
     if (this.adrenalineT > 0) cs -= 4;
     this.updateLunge(dt);
     if (this.lungeState === 'silent') cs = Math.min(cs, this.v);
     if (this.lungeState === 'lunge') cs += 9;
     this.creatureSpeed = cs;
-    this.creatureDist = clamp(this.creatureDist + (this.v - cs) * dt, 1, 95);
-
+    this.creatureDist = clamp(this.creatureDist + (this.v - cs) * dt, 1, 75);
     if (this.creatureDist < CATCH_DIST) this.catchTimer += dt;
     else this.catchTimer = Math.max(0, this.catchTimer - dt * 0.5);
     if (this.catchTimer > CATCH_TIME) this.die();
 
-    // --- audio mix ---
-    const tension = clamp(1 - (this.creatureDist - CATCH_DIST) / 52, 0, 1);
+    const tension = clamp(1 - (this.creatureDist - CATCH_DIST) / 50, 0, 1);
     audio.tension = tension;
     audio.flow = this.flow;
     audio.updateMix(this.creatureDist, Math.sin(this.runTime * 0.8) * 4);
+    audio.setWind(this.v);
     this.updateCreatureEvents(dt, tension);
 
-    // feedback decay
     this.shake = Math.max(0, this.shake - dt * 1.5);
-    this.wobble = Math.max(0, this.wobble - dt * 2.5);
-    this.stutter = Math.max(0, this.stutter - dt);
-
     this.updateLighting();
     this.placeRider(dt);
-    this.placeCreature(dt);
+    this.placeBlob(dt);
     this.placeCamera(dt, this.input.lookBack);
+  }
+
+  private crash() {
+    this.crashT = CRASH_TIME;
+    this.crashes++;
+    this.v = 0;
+    this.pendingBoost = 0;
+    this.shake = 1;
+    this.flow = 0;
+    this.audio?.thud();
+    this.flashJudge('CRASH', 'crash', 1.2);
+    this.pulse('rgba(120,0,0,0.5)');
+    if (this.settings.haptics) navigator.vibrate?.([80, 40, 120]);
   }
 
   private updateLunge(dt: number) {
@@ -487,31 +570,29 @@ export class Game {
   private updateCreatureEvents(dt: number, tension: number) {
     const audio = this.audio!;
     const d = this.creatureDist;
-    // far: only heard
     this.nextSnap -= dt;
     if (this.nextSnap <= 0) {
       if (d > 25) audio.woodSnap((Math.random() - 0.5) * 50, d * (0.7 + Math.random() * 0.4));
-      this.nextSnap = d > 60 ? 2 + Math.random() * 4 : 3 + Math.random() * 6;
+      this.nextSnap = d > 55 ? 2 + Math.random() * 4 : 3 + Math.random() * 6;
     }
-    // mid: glimpses in the fog ahead or to the side
     this.nextGlimpse -= dt;
     if (this.glimpseT > 0) {
       this.glimpseT -= dt;
       if (this.glimpseT <= 0) this.ghost.root.visible = false;
-    } else if (this.nextGlimpse <= 0 && d > 22 && d < 65) {
+    } else if (this.nextGlimpse <= 0 && d > 20 && d < 65) {
       this.nextGlimpse = 14 + Math.random() * 12;
-      const ahead = 35 + Math.random() * 25;
-      const side = (Math.random() < 0.5 ? -1 : 1) * (11 + Math.random() * 10);
-      const gs = this.s + ahead;
-      this.world.worldPoint(gs, side, this.ghost.root.position);
-      const t = this.track.sample(gs, this.sample2);
-      this.ghost.root.rotation.set(0, Math.atan2(-side * t.right.x, -side * t.right.z), 0);
+      const ahead = 40 + Math.random() * 20;
+      const side = (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 10);
+      const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+      const gx = this.x + fx * ahead + fz * side;
+      const gz = this.z + fz * ahead - fx * side;
+      this.ghost.root.position.set(gx, this.terrain.height(gx, gz) + this.ghost.size * 0.62, gz);
+      this.ghost.root.rotation.set(0, Math.atan2(this.x - gx, this.z - gz), 0);
       this.ghost.root.visible = true;
-      this.glimpseT = 1.3;
-      audio.whisper(side, -ahead);
+      this.glimpseT = 1.4;
+      audio.whisper(-side, -ahead);
     }
-    if (this.ghost.root.visible) this.ghost.animate(4, dt);
-    // close: heartbeat
+    if (this.ghost.root.visible) this.ghost.animate(3, dt);
     if (tension > 0.45) {
       this.nextHeart -= dt;
       if (this.nextHeart <= 0) {
@@ -523,119 +604,134 @@ export class Game {
 
   private updateDying(dt: number) {
     this.dyingT += dt;
-    this.creatureDist = Math.max(1.2, this.creatureDist - dt * 20);
+    this.creatureDist = Math.max(1.5, this.creatureDist - dt * 18);
     this.placeRider(dt);
-    this.placeCreature(dt);
+    this.placeBlob(dt);
     this.placeCamera(dt, true);
-    this.shake = 0.5;
-    if (this.dyingT > 0.85) this.finishDeath();
+    this.shake = 0.6;
+    if (this.dyingT > 0.9) this.finishDeath();
   }
 
   private updateAttract(dt: number) {
-    // title screen: slow drift down the trail
-    this.s += dt * 4;
-    this.v = 4;
-    this.world.update(this.s);
+    // title screen: cruise slowly down the first trail
+    this.z += dt * 3;
+    this.x = lerp(this.x, this.terrain.trailCentre(0, this.z), Math.min(1, dt * 2));
+    this.yaw = this.lookYaw = Math.atan2(this.terrain.trailCentre(0, this.z + 8) - this.x, 8);
+    this.grade = this.terrain.gradeAlong(this.x, this.z, Math.sin(this.yaw), Math.cos(this.yaw));
+    this.v = 3;
+    this.strokes = Math.floor(this.time * 1.5);
+    this.forest.update(this.x, this.z, 1);
     this.updateLighting();
     this.placeRider(dt);
-    this.creature.root.visible = false;
+    this.blob.root.visible = false;
     this.placeCamera(dt, false);
   }
 
-  /** Test helper: taps every beat with a chosen accuracy. Lets CI verify the loop without a human. */
-  private runBot(tNow: number) {
-    if (this.bot === 'idle' || !this.audio) return;
-    const b = this.audio.conductor.upcoming(tNow - 0.02);
-    if (!b || b.index < COUNT_IN_BEATS || b.index === this.botLastBeat) return;
-    if (tNow >= b.time - 0.004) {
-      this.botLastBeat = b.index;
-      if (this.bot === 'sloppy' && Math.random() < 0.45) return; // skip almost half the beats
-      const err = this.bot === 'laggy' ? 0.17 + this.totalOffset() * -1 + (Math.random() - 0.5) * 0.03 : this.bot === 'sloppy' ? (Math.random() - 0.5) * 0.18 : (Math.random() - 0.5) * 0.02;
-      this.applyJudgment(this.judge.tap(this.judge.expectedSide, b.time + err));
+  /** Test autopilot: pedals in its own steady rhythm and follows the nearest trail. */
+  private runBot() {
+    if (this.bot === 'idle') {
+      this.botAxis = 0;
+      return;
     }
+    const t = performance.now();
+    if (t >= this.botNext) {
+      this.onPedal(this.botSide, t);
+      this.botSide = this.botSide === 'L' ? 'R' : 'L';
+      this.botNext = t + 420;
+    }
+    const tr = this.terrain.trail(this.x, this.z);
+    const ahead = 10;
+    const tx = this.terrain.trailCentre(tr.index, this.z + ahead);
+    const want = Math.atan2(tx - this.x, ahead);
+    this.botAxis = clamp((want - this.yaw) * 2.5, -1, 1);
   }
 
   // ---------------- placement ----------------
   private updateLighting() {
-    // biome-lite progression: dusk -> fog -> night as distance grows
-    const k = clamp(this.s / 3000, 0, 1);
-    const dusk = new THREE.Color(0x26303d);
-    const night = new THREE.Color(0x06080b);
+    const k = clamp(this.z / 2500, 0, 1);
+    const dusk = new THREE.Color(0x1a2130);
+    const night = new THREE.Color(0x05070a);
     this.fog.color.copy(dusk).lerp(night, k);
     (this.scene.background as THREE.Color).copy(this.fog.color);
     const tension = this.audio?.tension ?? 0;
-    this.fog.density = lerp(0.028, 0.036, k) + tension * 0.008;
-    this.hemi.intensity = lerp(1.4, 0.35, k);
-    this.moon.intensity = lerp(0.6, 0.1, k);
+    this.fog.density = lerp(0.026, 0.034, k) + tension * 0.01;
+    this.hemi.intensity = lerp(1.0, 0.3, k);
+    this.moon.intensity = lerp(0.5, 0.08, k);
+  }
+
+  private updateFireflies() {
+    const p = this.fireflies.geometry.attributes.position as THREE.BufferAttribute;
+    const a = p.array as Float32Array;
+    const t = this.time;
+    for (let i = 0; i < a.length; i += 3) {
+      let x = a[i], z = a[i + 2];
+      if (x - this.x > 30) x -= 60;
+      else if (x - this.x < -30) x += 60;
+      if (z - this.z > 30) z -= 60;
+      else if (z - this.z < -30) z += 60;
+      a[i] = x + Math.sin(t * 0.7 + i) * 0.01;
+      a[i + 2] = z + Math.cos(t * 0.6 + i * 1.3) * 0.01;
+      a[i + 1] = this.terrain.height(x, z) + 0.8 + ((i * 0.37) % 3) + Math.sin(t + i) * 0.3;
+    }
+    p.needsUpdate = true;
+    (this.fireflies.material as THREE.PointsMaterial).opacity = 0.55 + Math.sin(t * 3) * 0.3;
   }
 
   private placeRider(dt: number) {
-    const tr = this.track.sample(this.s, this.sample);
-    const sway = Math.sin(this.s * 0.05) * 0.35 + Math.sin(this.wobble * 20) * this.wobble * 0.3;
-    const p = this.tmp.copy(tr.pos).addScaledVector(tr.right, sway);
-    p.y = tr.pos.y + this.track.lateralHeight(this.s, sway);
-    this.rider.root.position.copy(p);
-    const fwd = this.tmp2.set(tr.fwd.x, -tr.grade, tr.fwd.z).normalize();
-    const up = new THREE.Vector3(0, 1, 0);
-    const x = new THREE.Vector3().crossVectors(up, fwd).normalize();
-    const y = new THREE.Vector3().crossVectors(fwd, x);
-    this.basis.makeBasis(x, y, fwd);
-    this.rider.root.quaternion.setFromRotationMatrix(this.basis);
-    const lean = clamp(Math.atan((this.v * this.v * tr.curvature) / 9.8) * 0.8, -0.6, 0.6);
-    this.rider.lean.rotation.z = lerp(this.rider.lean.rotation.z, lean + Math.sin(this.runTime * 25) * this.wobble * 0.15, Math.min(1, dt * 6));
-    const target = this.strokes * Math.PI;
-    this.rider.crank = lerp(this.rider.crank, target, Math.min(1, dt * 10));
-    if (this.state === 'title') this.rider.crank += dt * 3;
-    this.rider.animate(this.v, dt);
+    const c = this.cockpit;
+    c.root.position.set(this.x, this.terrain.height(this.x, this.z), this.z);
+    c.root.rotation.y = this.yaw;
+    const pitch = Math.atan(this.grade) * 0.8;
+    const lean = clamp(-this.turnRate * this.v * 0.035, -0.4, 0.4);
+    const crashRoll = this.crashT > 0 ? Math.sin((CRASH_TIME - this.crashT) * 3) * 0.5 * (this.crashT / CRASH_TIME) : 0;
+    c.tilt.rotation.x = lerp(c.tilt.rotation.x, pitch, Math.min(1, dt * 5));
+    c.tilt.rotation.z = lerp(c.tilt.rotation.z, lean + crashRoll, Math.min(1, dt * 6));
+    const target = this.strokes % 2 ? 1 : -1; // body rocks with each stroke
+    c.push = lerp(c.push, this.v > 0.5 ? target : 0, Math.min(1, dt * 6));
+    c.steer = clamp(this.turnRate / 2, -1, 1);
+    c.animate(this.v, dt);
   }
 
-  private placeCreature(dt: number) {
-    const cs = this.s - this.creatureDist;
-    const tr = this.track.sample(cs, this.sample2);
-    const sway = Math.sin(this.runTime * 0.8) * 2.5;
-    this.world.worldPoint(cs, sway, this.creature.root.position);
-    this.creature.root.rotation.set(0, Math.atan2(tr.fwd.x, tr.fwd.z), 0);
-    this.creature.root.visible = true;
-    this.creature.animate(this.creatureSpeed, dt);
-  }
-
-  private snapCamera() {
-    this.placeRider(0);
-    this.placeCamera(1, false, true);
-  }
-
-  private placeIdleCamera() {
-    this.placeRider(0);
-    this.placeCamera(1, false, true);
-  }
-
-  private placeCamera(dt: number, lookBack: boolean, snap = false) {
-    const tr = this.track.sample(this.s, this.sample);
-    const r = this.rider.root.position;
-    const desired = new THREE.Vector3();
-    const look = new THREE.Vector3();
-    if (lookBack) {
-      desired.copy(r).addScaledVector(tr.fwd, 6.5).add(new THREE.Vector3(0, 4.2, 0));
-      look.copy(r).addScaledVector(tr.fwd, -18).add(new THREE.Vector3(0, 2.5, 0));
-    } else {
-      const ahead = this.track.sample(this.s + 8, this.sample2);
-      desired.copy(r).addScaledVector(tr.fwd, -5.2).add(new THREE.Vector3(0, 2.4, 0));
-      look.copy(ahead.pos).add(new THREE.Vector3(0, 0.9, 0));
+  private posOnPath(arc: number, out: THREE.Vector3) {
+    const cr = this.crumbs;
+    if (arc <= cr[0].arc) return out.set(cr[0].x, 0, cr[0].z);
+    let lo = 0, hi = cr.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (cr[mid].arc < arc) lo = mid;
+      else hi = mid;
     }
-    const k = snap ? 1 : 1 - Math.exp(-dt * (lookBack ? 12 : 6));
-    this.camPos.lerp(desired, k);
-    this.camLook.lerp(look, k);
-    // keep the camera above ground
-    const minY = tr.pos.y + 1.2;
-    if (this.camPos.y < minY) this.camPos.y = minY;
-    this.camera.position.copy(this.camPos);
-    if (this.shake > 0) {
-      const a = this.shake * 0.25;
-      this.camera.position.x += (Math.random() - 0.5) * a;
-      this.camera.position.y += (Math.random() - 0.5) * a;
-    }
-    this.camera.lookAt(this.camLook);
-    const fov = 62 + clamp(this.v - 6, 0, 14) * 0.8 + (this.adrenalineT > 0 ? 4 : 0);
+    const a = cr[lo], b = cr[hi];
+    const t = clamp((arc - a.arc) / (b.arc - a.arc || 1), 0, 1);
+    return out.set(lerp(a.x, b.x, t), 0, lerp(a.z, b.z, t));
+  }
+
+  private bp = new THREE.Vector3();
+  private bp2 = new THREE.Vector3();
+  private placeBlob(dt: number) {
+    const b = this.blob;
+    b.root.visible = true;
+    this.posOnPath(this.arc - this.creatureDist, this.bp);
+    this.posOnPath(this.arc - this.creatureDist + 2, this.bp2);
+    const sway = Math.sin(this.runTime * 0.7) * 1.5;
+    const dx = this.bp2.x - this.bp.x, dz = this.bp2.z - this.bp.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const x = this.bp.x + (dz / len) * sway;
+    const z = this.bp.z - (dx / len) * sway;
+    b.root.position.set(x, this.terrain.height(x, z) + b.size * 0.62, z);
+    b.root.rotation.set(0, Math.atan2(dx, dz), 0);
+    b.animate(this.creatureSpeed, dt);
+  }
+
+  private placeCamera(dt: number, lookBack: boolean) {
+    this.lookBackT = lerp(this.lookBackT, lookBack ? 1 : 0, Math.min(1, dt * 9));
+    const lookOffset = Math.atan2(Math.sin(this.lookYaw - this.yaw), Math.cos(this.lookYaw - this.yaw));
+    const yaw = Math.PI + lookOffset + this.lookBackT * Math.PI * 0.92;
+    const pitch = lerp(this.pitch, 0.05, this.lookBackT);
+    const shake = this.shake * 0.04;
+    // the camera looks down its -z; turned by PI it looks along the bike's +z, which flips the pitch sign
+    this.camera.rotation.set(-pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, 0, 'YXZ');
+    const fov = 74 + clamp(this.v - 5, 0, 20) * 0.6 + (this.adrenalineT > 0 ? 5 : 0);
     if (Math.abs(this.camera.fov - fov) > 0.05) {
       this.camera.fov = lerp(this.camera.fov, fov, Math.min(1, dt * 3));
       this.camera.updateProjectionMatrix();
@@ -646,6 +742,7 @@ export class Game {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.renderer.setSize(w, h, false);
+    this.retro.resize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -655,60 +752,35 @@ export class Game {
     if (this.judgeTimer > 0) {
       this.judgeTimer -= dt;
       if (this.judgeTimer <= 0) {
-        this.el.judge.style.transition = 'opacity .25s';
+        this.el.judge.style.transition = 'opacity .3s';
         this.el.judge.style.opacity = '0';
       }
     }
     const tension = this.audio?.tension ?? 0;
-    this.el.vignette.style.opacity = this.state === 'playing' || this.state === 'dying' ? String(Math.min(1, tension * 1.1)) : '0';
-    if (this.state !== 'playing' && this.state !== 'dying') {
-      this.el.debug.classList.toggle('hidden', !this.debugOn);
-      return;
-    }
-    this.el.dist.textContent = `${Math.floor(this.s)} m`;
-    this.el.speed.textContent = `${Math.round(this.v * 3.6)} km/h`;
+    const active = this.state === 'playing' || this.state === 'dying';
+    this.el.vignette.style.opacity = active ? String(Math.min(1, tension * 1.1)) : '0';
+    this.el.debug.classList.toggle('hidden', !this.debugOn);
+    if (!active) return;
+    this.el.dist.textContent = `${Math.floor(this.arc)} m`;
+    this.el.speed.textContent = `${Math.round(this.v * 3.6)} km/h${this.onTrail ? '' : ' · off-trail'}`;
     this.el.cdist.textContent = this.settings.showDistance ? `it: ${Math.floor(this.creatureDist)} m` : '';
     this.el.flowBar.style.width = `${(this.adrenalineT > 0 ? this.adrenalineT / 6 : this.flow) * 100}%`;
     this.el.flowBar.classList.toggle('adrenaline', this.adrenalineT > 0);
-    this.el.combo.textContent = this.combo >= 4 ? `x${this.combo}` : '';
+    const spm = Math.round(this.cadence.spm(performance.now() / 1000));
+    const smooth = spm > 0 && this.cadence.isSmooth();
+    this.el.cadence.textContent = spm > 0 ? `${spm} strokes/min${smooth ? ' · SMOOTH' : ''}` : 'tap left / right to pedal';
+    this.el.cadence.classList.toggle('smooth', smooth);
+    const wantHint = matchMedia('(pointer: fine)').matches && !this.input.locked && !this.bot && this.state === 'playing';
+    this.el.lockHint.classList.toggle('hidden', !wantHint);
 
-    const audio = this.audio!;
-    const tNow = audio.heardTime(performance.now()) - this.totalOffset();
-    const next = audio.conductor.upcoming(tNow);
-    // count-in
-    if (next && next.index <= COUNT_IN_BEATS) {
-      const n = COUNT_IN_BEATS - next.index;
-      this.el.countdown.textContent = n > 0 ? String(n) : 'PEDAL';
-    } else this.el.countdown.textContent = '';
-    // beat guide: approach ring on the expected side
-    const guide = this.settings.beatGuide;
-    for (const m of [this.el.markerL, this.el.markerR]) m.classList.toggle('hidden', !guide);
-    if (guide && next) {
-      const side = this.judge.expectedSide;
-      const phase = clamp(1 - (next.time - tNow) / next.spb, 0, 1);
-      const jitter = this.stutter > 0 ? (Math.random() - 0.5) * 14 : 0;
-      for (const [m, s] of [[this.el.markerL, 'L'], [this.el.markerR, 'R']] as const) {
-        const ring = m.firstElementChild as HTMLElement;
-        const isNext = s === side && next.index >= COUNT_IN_BEATS;
-        m.classList.toggle('next', isNext);
-        ring.style.transform = `translateX(${jitter}px) scale(${isNext ? 2.2 - 1.2 * phase : 1})`;
-        ring.style.opacity = isNext ? String(0.25 + 0.75 * phase) : '0';
-      }
-    }
-    this.el.lookBtn.classList.toggle('pressed', this.input.lookBack);
-
-    this.el.debug.classList.toggle('hidden', !this.debugOn);
     if (this.debugOn) {
-      const ctx = audio.ctx as any;
       const info = this.renderer.info.render;
       this.el.debug.textContent = [
-        `fps ${this.fps.toFixed(0)}  calls ${info.calls}  tris ${(info.triangles / 1000).toFixed(0)}k  chunks ${this.world.chunkCount}`,
-        `bpm ${audio.conductor.bpm} (target ${audio.conductor.targetBpm})  audioT ${audio.ctx.currentTime.toFixed(2)}`,
-        `latency out ${((ctx.outputLatency || 0) * 1000).toFixed(0)}ms base ${((ctx.baseLatency || 0) * 1000).toFixed(0)}ms  user offset ${this.settings.offsetMs}ms auto ${(this.autoOffset*1000).toFixed(0)}ms`,
-        `last hit ${this.lastOffset.toFixed(0)}ms  expected ${this.judge.expectedSide}  combo ${this.combo}  flow ${this.flow.toFixed(2)}`,
-        `speed ${this.v.toFixed(1)} m/s  s ${this.s.toFixed(0)}  grade ${this.sample.grade.toFixed(3)}`,
-        `creature d ${this.creatureDist.toFixed(1)}m  v ${this.creatureSpeed.toFixed(1)}  catch ${this.catchTimer.toFixed(2)}  lunge ${this.lungeState}`,
-        `P ${this.counts.perfect} G ${this.counts.good} M ${this.counts.miss}  seed ${this.seedStr}${this.bot ? '  BOT ' + this.bot : ''}`,
+        `fps ${this.fps.toFixed(0)}  calls ${info.calls}  tris ${(info.triangles / 1000).toFixed(0)}k  tiles ${this.forest.tileCount}`,
+        `pos ${this.x.toFixed(0)},${this.z.toFixed(0)}  yaw ${this.yaw.toFixed(2)}  grade ${this.grade.toFixed(2)}  ${this.onTrail ? 'trail' : 'offroad'}${this.inMud ? ' MUD' : ''}${this.inBush ? ' BUSH' : ''}`,
+        `v ${this.v.toFixed(1)} m/s  spm ${spm}  bpm ${this.audio?.conductor.bpm}  flow ${this.flow.toFixed(2)}`,
+        `creature d ${this.creatureDist.toFixed(1)}  v ${this.creatureSpeed.toFixed(1)}  catch ${this.catchTimer.toFixed(2)}  ${this.lungeState}`,
+        `steer: ${this.input.locked ? 'mouse-look' : this.input.tiltActive ? 'tilt/drag' : 'drag/keys'}  seed ${this.seedStr}${this.bot ? '  BOT ' + this.bot : ''}`,
       ].join('\n');
     }
   }
