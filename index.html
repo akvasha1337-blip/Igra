@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#07090c" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>DOWNHILL</title>
+    <meta name="claude:search" content="A rhythm-pedal survival horror game: ride a mountain bike downhill through a dark procedurally generated forest while a towering creature chases you. Tap left and right in time with a pulsing synth soundtrack to keep your speed. Low-poly 3D in fog, playable with keyboard, touch or gamepad." />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="c"></canvas>
+      <div id="vignette"></div>
+      <div id="flash"></div>
+      <div id="hud" class="hidden">
+        <div id="stats"><span id="dist">0 m</span><span id="speed">0 km/h</span><span id="cdist"></span></div>
+        <button id="pauseBtn" data-ui aria-label="Pause">II</button>
+        <button id="lookBtn" data-ui>LOOK BACK</button>
+        <div id="judge"></div>
+        <div id="countdown"></div>
+        <div class="marker" id="markerL"><div class="ring"></div><div class="core">L</div></div>
+        <div class="marker" id="markerR"><div class="ring"></div><div class="core">R</div></div>
+        <div id="flowWrap"><div id="flowBar"></div><span id="combo"></span></div>
+      </div>
+      <pre id="debug" class="hidden"></pre>
+
+      <div id="black" class="hidden"></div>
+
+      <section id="titleScreen" class="screen" data-ui>
+        <h1>DOWNHILL</h1>
+        <p class="tag">Something is crashing through the trees behind you. Keep the rhythm.</p>
+        <div class="btns">
+          <button id="btnRide" class="primary">RIDE</button>
+          <button id="btnDaily">DAILY RUN</button>
+        </div>
+        <div class="howto">
+          <p><b>Pedal</b> on the beat, alternating: <kbd>A</kbd>/<kbd>D</kbd> or <kbd>&larr;</kbd>/<kbd>&rarr;</kbd>, or tap the left / right half of the screen. Gamepad: LT / RT.</p>
+          <p>On beat = faster. Off beat, same foot twice, or a skipped beat = you slow down and it gets closer.</p>
+          <p><b>Look back</b>: hold <kbd>C</kbd> / <kbd>&darr;</kbd> or the button. Pause: <kbd>Esc</kbd>. Debug: <kbd>`</kbd></p>
+        </div>
+        <details class="settings">
+          <summary>Settings</summary>
+          <label><input type="checkbox" id="optAssist" /> Assist mode (wider timing windows)</label>
+          <label><input type="checkbox" id="optGuide" /> Visual beat guide (off = hardcore, audio only)</label>
+          <label><input type="checkbox" id="optDist" /> Show creature distance as a number</label>
+          <label><input type="checkbox" id="optHaptics" /> Vibration (Android)</label>
+          <label class="range">Audio offset <input type="range" id="optOffset" min="-200" max="200" step="5" /> <span id="optOffsetVal"></span> ms</label>
+          <p class="small">If your hits read "late" all the time, lower the offset. The death screen measures your average and can set it for you.</p>
+        </details>
+        <p class="small" id="seedInfo"></p>
+      </section>
+
+      <section id="pauseScreen" class="screen hidden" data-ui>
+        <h2>PAUSED</h2>
+        <div class="btns"><button id="btnResume" class="primary">RESUME</button><button id="btnQuit">QUIT TO MENU</button></div>
+      </section>
+
+      <section id="deadScreen" class="screen hidden" data-ui>
+        <h2 class="red">THE HOLLOW TOOK YOU</h2>
+        <div id="deadStats"></div>
+        <div id="calib" class="small"></div>
+        <div class="btns">
+          <button id="btnRetry" class="primary">RETRY SEED</button>
+          <button id="btnNew">NEW RUN</button>
+          <button id="btnMenu">MENU</button>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
