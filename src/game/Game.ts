@@ -68,7 +68,7 @@ export class Game {
   z = 0;
   yaw = 0; // heading; 0 = +z = downhill
   private lookYaw = 0; // where the mouse is looking (PC); the bike turns toward it
-  private pitch = -0.12;
+  private pitch = 0.08;
   private lookBackT = 0;
   v = 0;
   private pendingBoost = 0;
@@ -270,7 +270,7 @@ export class Game {
     this.forest.update(this.x, this.z, 25);
     this.v = 3;
     this.pendingBoost = 0;
-    this.pitch = -0.12;
+    this.pitch = 0.08;
     this.turnRate = 0;
     this.crashT = 0;
     this.crashes = 0;
@@ -599,7 +599,7 @@ export class Game {
     } else {
       const axis = this.botAxis ?? this.input.steerAxis();
       turn = -axis * maxTurn * (this.botAxis === null ? inv : 1);
-      this.pitch = lerp(this.pitch, -0.12, dt * 2);
+      this.pitch = lerp(this.pitch, 0.08, dt * 2);
     }
     if (this.crashT > 0) turn = 0;
     this.turnRate = lerp(this.turnRate, turn, Math.min(1, dt * 10));
@@ -967,8 +967,8 @@ export class Game {
     const yaw = Math.PI + lookOffset + this.lookBackT * Math.PI * 0.92 + this.crashLook;
     const pitch = lerp(this.pitch, 0.05, this.lookBackT) + this.crashPitch;
     const shake = this.shake * 0.04;
-    // the camera looks down its -z; turned by PI it looks along the bike's +z, which flips the pitch sign
-    this.camera.rotation.set(-pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, 0, 'YXZ');
+    // YXZ with yaw PI: forward = (0, sin x, cos x), so positive x looks UP and negative looks down
+    this.camera.rotation.set(pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, 0, 'YXZ');
     const portrait = this.camera.aspect < 1 ? (1 - this.camera.aspect) * 40 : 0; // keep arms in view on tall phones
     const fov = 92 + portrait + clamp(this.v - 5, 0, 20) * 0.5 + (this.adrenalineT > 0 ? 5 : 0);
     if (Math.abs(this.camera.fov - fov) > 0.05) {
