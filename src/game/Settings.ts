@@ -3,10 +3,11 @@ export interface Settings {
   retro: boolean; // pixelated, dithered look
   showDistance: boolean;
   haptics: boolean;
+  invertSteer: boolean;
 }
 
 const KEY = 'downhill.settings.v2';
-const DEFAULTS: Settings = { sensitivity: 1, retro: true, showDistance: false, haptics: true };
+const DEFAULTS: Settings = { sensitivity: 1, retro: true, showDistance: false, haptics: true, invertSteer: false };
 
 export function loadSettings(): Settings {
   try {

@@ -17,7 +17,7 @@ export class Input {
   private dragAxis = 0;
   private padAxis = 0;
   private keyAxis = 0;
-  private mouseAxis = 0;
+  private lastMouse = -1e9;
   private keys = new Set<string>();
   private keyLook = false;
   private touchLook = false;
@@ -29,6 +29,11 @@ export class Input {
   sensitivity = 1;
   locked = false;
   onUnlock: () => void = () => {};
+
+  /** PC mouse-look steering is in charge (captured, or the mouse moved recently). */
+  get mouseLook() {
+    return this.locked || performance.now() - this.lastMouse < 3000;
+  }
 
   get lookBack() {
     return this.keyLook || this.touchLook || this.padLook;
@@ -67,14 +72,11 @@ export class Input {
     });
     surface.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'mouse') {
-        if (this.locked) {
-          this.yawDelta += e.movementX * 0.0028 * this.sensitivity;
-          this.pitchDelta += e.movementY * 0.0022 * this.sensitivity;
-        } else {
-          const r = surface.getBoundingClientRect();
-          const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
-          this.mouseAxis = Math.abs(nx) < 0.12 ? 0 : Math.sign(nx) * Math.min(1, (Math.abs(nx) - 0.12) / 0.7);
-        }
+        // relative mouse-look, captured or not: move right = look/steer right
+        if (e.movementX === 0 && e.movementY === 0) return; // synthetic layout moves
+        this.yawDelta += e.movementX * 0.0028 * this.sensitivity;
+        this.pitchDelta += e.movementY * 0.0022 * this.sensitivity;
+        this.lastMouse = performance.now();
         return;
       }
       if (!this.drag || e.pointerId !== this.drag.id) return;
@@ -90,7 +92,6 @@ export class Input {
     };
     surface.addEventListener('pointerup', end);
     surface.addEventListener('pointercancel', end);
-    surface.addEventListener('mouseleave', () => (this.mouseAxis = 0));
     surface.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('pointerlockchange', () => {
       const was = this.locked;
@@ -161,7 +162,7 @@ export class Input {
   /** Analogue steering, -1 (left) .. 1 (right). */
   steerAxis(): number {
     this.keyAxis = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
-    const sources = [this.dragAxis, this.padAxis, this.keyAxis, this.locked ? 0 : this.mouseAxis];
+    const sources = [this.dragAxis, this.padAxis, this.keyAxis];
     const strongest = sources.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
     return strongest !== 0 ? strongest : this.tiltAxis;
   }

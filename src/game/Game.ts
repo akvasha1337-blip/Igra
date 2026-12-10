@@ -181,7 +181,7 @@ export class Game {
   // ---------------- UI ----------------
   private bindUi() {
     const s = this.settings;
-    const chk = (id: string, key: 'retro' | 'showDistance' | 'haptics', after?: () => void) => {
+    const chk = (id: string, key: 'retro' | 'showDistance' | 'haptics' | 'invertSteer', after?: () => void) => {
       const el = $<HTMLInputElement>(id);
       el.checked = s[key];
       el.addEventListener('change', () => {
@@ -193,6 +193,7 @@ export class Game {
     chk('optRetro', 'retro', () => this.retro.setEnabled(s.retro));
     chk('optDist', 'showDistance');
     chk('optHaptics', 'haptics');
+    chk('optInvert', 'invertSteer');
     const sens = $<HTMLInputElement>('optSens');
     const sensVal = $('optSensVal');
     const sync = () => {
@@ -580,22 +581,26 @@ export class Game {
     // ---- steering ----
     const maxTurn = 2.4 / (1 + this.v / 10); // bikes turn slower at speed
     const look = this.input.takeMouseLook();
+    const inv = this.settings.invertSteer ? -1 : 1;
     let turn: number;
-    if (this.input.locked) {
+    if (this.input.mouseLook && !this.bot) {
       // PC: you look where you want to go; the bike turns toward it
-      this.lookYaw += look.yaw;
+      // yaw grows toward +x, which is the rider's LEFT, so screen-right input must decrease it
+      this.lookYaw -= look.yaw * inv;
+      const keys = this.input.steerAxis(); // Q/E, stick and tilt still work with the mouse captured
+      if (keys) this.lookYaw -= keys * maxTurn * dt * inv;
       this.pitch = clamp(this.pitch - look.pitch, -0.9, 0.5);
       const diff = Math.atan2(Math.sin(this.lookYaw - this.yaw), Math.cos(this.lookYaw - this.yaw));
       turn = clamp(diff * 4, -maxTurn, maxTurn);
     } else {
       const axis = this.botAxis ?? this.input.steerAxis();
-      turn = axis * maxTurn;
+      turn = -axis * maxTurn * (this.botAxis === null ? inv : 1);
       this.pitch = lerp(this.pitch, -0.12, dt * 2);
     }
     if (this.crashT > 0) turn = 0;
     this.turnRate = lerp(this.turnRate, turn, Math.min(1, dt * 10));
     this.yaw += this.turnRate * dt;
-    if (!this.input.locked) this.lookYaw = this.yaw;
+    if (!(this.input.mouseLook && !this.bot)) this.lookYaw = this.yaw;
 
     // ---- physics ----
     const fx = Math.sin(this.yaw);
@@ -798,7 +803,7 @@ export class Game {
     const ahead = 10;
     const tx = this.terrain.trailCentre(tr.index, this.z + ahead);
     const want = Math.atan2(tx - this.x, ahead);
-    this.botAxis = clamp((want - this.yaw) * 2.5, -1, 1);
+    this.botAxis = -clamp((want - this.yaw) * 2.5, -1, 1); // axis is screen-space: + = right
   }
 
   // ---------------- placement ----------------
