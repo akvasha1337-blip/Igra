@@ -10,16 +10,16 @@ import { Track } from './Track';
 import { World } from './World';
 
 type State = 'title' | 'playing' | 'paused' | 'dying' | 'dead';
-type BotMode = 'perfect' | 'sloppy' | 'idle' | null;
+type BotMode = 'perfect' | 'sloppy' | 'idle' | 'laggy' | null;
 
 // ---- tuning ----
-const START_BPM = 90;
-const MAX_BPM = 150;
-const BPM_STEP_EVERY_M = 200; // +4 BPM per 200 m
+const START_BPM = 60; // one pedal stroke per second
+const MAX_BPM = 100;
+const BPM_STEP_EVERY_M = 400; // +4 BPM per 400 m
 const DRAG = 0.008; // quadratic air/rolling drag
 const ROLL = 0.3; // constant rolling resistance (m/s^2)
 const GRAVITY_K = 9.8 * 0.5; // fraction of gravity that converts to forward accel on the grade
-const IMPULSE = { perfect: 1.0, good: 0.6, miss: -1.2, skipped: -0.25, stall: -3.0 };
+const IMPULSE = { perfect: 1.5, good: 1.1, miss: -0.9, skipped: -0.2, stall: -2.0 };
 const CREATURE_START = 50;
 const CATCH_DIST = 8;
 const CATCH_TIME = 1.5;
@@ -67,6 +67,11 @@ export class Game {
   private counts = { perfect: 0, good: 0, miss: 0 };
   private offsets: number[] = [];
   private lastOffset = 0;
+  /** Learned latency (s): drifts toward the player's average early/late so device lag is compensated automatically. */
+  private autoOffset = 0;
+  private totalOffset() {
+    return this.settings.offsetMs / 1000 + this.autoOffset;
+  }
   private shake = 0;
   private wobble = 0;
   private strokes = 0;
@@ -256,6 +261,12 @@ export class Game {
     this.state = 'dead';
     this.el.black.classList.remove('hidden');
     this.el.hud.classList.add('hidden');
+    if (Math.abs(this.autoOffset) > 0.005) {
+      this.settings.offsetMs = clamp(Math.round(this.settings.offsetMs + this.autoOffset * 1000), -300, 300);
+      this.autoOffset = 0;
+      saveSettings(this.settings);
+      this.syncOffsetUi();
+    }
     const best = loadBest();
     const isBest = this.s > best;
     if (isBest) saveBest(this.s);
@@ -294,6 +305,9 @@ export class Game {
   private applyJudgment(r: JudgeResult) {
     if (!this.audio) return;
     const adren = this.adrenalineT > 0;
+    if ((r.reason === 'hit' || r.reason === 'early' || r.reason === 'late') && Math.abs(r.offsetMs) < 400) {
+      this.autoOffset = clamp(this.autoOffset + (r.offsetMs / 1000) * 0.3, -0.4, 0.4);
+    }
     const marker = r.side === 'L' ? this.el.markerL : r.side === 'R' ? this.el.markerR : null;
     if (r.judgment === 'miss' && adren && r.reason === 'skipped' && r.beatIndex % 2 === 1) {
       return; // Adrenaline allows half-time pedalling: odd skipped beats are free
@@ -391,7 +405,7 @@ export class Game {
     this.runTime += dt;
 
     if (this.bot) this.runBot(tNow);
-    for (const r of this.judge.update(tNow - this.settings.offsetMs / 1000)) this.applyJudgment(r);
+    for (const r of this.judge.update(tNow - this.totalOffset())) this.applyJudgment(r);
 
     // difficulty: tempo rises with distance (applied on the next bar line by the conductor)
     audio.conductor.targetBpm = Math.min(MAX_BPM, START_BPM + Math.floor(this.s / BPM_STEP_EVERY_M) * 4);
@@ -414,7 +428,7 @@ export class Game {
     // --- creature pursuit (distance model, rubber-banded but always beatable by perfect play) ---
     const bpm = audio.conductor.bpm;
     const perfectCruise = Math.sqrt(Math.max(0, (IMPULSE.perfect * 1.15 * (bpm / 60) + GRAVITY_K * 0.1 - ROLL) / DRAG));
-    const aggression = lerp(7.5, 10.5, clamp(this.runTime / 15, 0, 1)) + this.runTime * 0.025;
+    const aggression = lerp(7, 10, clamp(this.runTime / 20, 0, 1)) + this.runTime * 0.012;
     let cs = Math.min(aggression, perfectCruise * 0.92);
     if (this.creatureDist > 70) cs += (this.creatureDist - 70) * 0.15;
     if (this.adrenalineT > 0) cs -= 4;
@@ -536,7 +550,7 @@ export class Game {
     if (tNow >= b.time - 0.004) {
       this.botLastBeat = b.index;
       if (this.bot === 'sloppy' && Math.random() < 0.45) return; // skip almost half the beats
-      const err = this.bot === 'sloppy' ? (Math.random() - 0.5) * 0.18 : (Math.random() - 0.5) * 0.02;
+      const err = this.bot === 'laggy' ? 0.17 + this.totalOffset() * -1 + (Math.random() - 0.5) * 0.03 : this.bot === 'sloppy' ? (Math.random() - 0.5) * 0.18 : (Math.random() - 0.5) * 0.02;
       this.applyJudgment(this.judge.tap(this.judge.expectedSide, b.time + err));
     }
   }
@@ -659,7 +673,7 @@ export class Game {
     this.el.combo.textContent = this.combo >= 4 ? `x${this.combo}` : '';
 
     const audio = this.audio!;
-    const tNow = audio.heardTime(performance.now()) - this.settings.offsetMs / 1000;
+    const tNow = audio.heardTime(performance.now()) - this.totalOffset();
     const next = audio.conductor.upcoming(tNow);
     // count-in
     if (next && next.index <= COUNT_IN_BEATS) {
@@ -690,7 +704,7 @@ export class Game {
       this.el.debug.textContent = [
         `fps ${this.fps.toFixed(0)}  calls ${info.calls}  tris ${(info.triangles / 1000).toFixed(0)}k  chunks ${this.world.chunkCount}`,
         `bpm ${audio.conductor.bpm} (target ${audio.conductor.targetBpm})  audioT ${audio.ctx.currentTime.toFixed(2)}`,
-        `latency out ${((ctx.outputLatency || 0) * 1000).toFixed(0)}ms base ${((ctx.baseLatency || 0) * 1000).toFixed(0)}ms  user offset ${this.settings.offsetMs}ms`,
+        `latency out ${((ctx.outputLatency || 0) * 1000).toFixed(0)}ms base ${((ctx.baseLatency || 0) * 1000).toFixed(0)}ms  user offset ${this.settings.offsetMs}ms auto ${(this.autoOffset*1000).toFixed(0)}ms`,
         `last hit ${this.lastOffset.toFixed(0)}ms  expected ${this.judge.expectedSide}  combo ${this.combo}  flow ${this.flow.toFixed(2)}`,
         `speed ${this.v.toFixed(1)} m/s  s ${this.s.toFixed(0)}  grade ${this.sample.grade.toFixed(3)}`,
         `creature d ${this.creatureDist.toFixed(1)}m  v ${this.creatureSpeed.toFixed(1)}  catch ${this.catchTimer.toFixed(2)}  lunge ${this.lungeState}`,

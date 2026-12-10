@@ -26,8 +26,8 @@ URL params: `?seed=any-text` (shareable run), `?debug` (overlay), `?bot=perfect|
 
 ## What's in this build (Milestones 1 + 2)
 
-- **Conductor** on `AudioContext.currentTime` with a lookahead scheduler; tempo changes only on bar lines. BPM rises from 90 to 150 with distance.
-- **Rhythm judge** (pure, unit-tested): Perfect ±50 ms, Good ±100 ms (assist mode ±75/±150), same-foot = miss, skipped beats = miss, 3 misses in a row = stall. Taps are timestamped from the input event and mapped to the audio clock via `getOutputTimestamp()`, plus a user offset. The death screen measures your median offset and can calibrate it in one click.
+- **Conductor** on `AudioContext.currentTime` with a lookahead scheduler; tempo changes only on bar lines. BPM starts at 60 (one stroke per second) and rises to 100 with distance.
+- **Rhythm judge** (pure, unit-tested): Perfect ±100 ms, Good ±200 ms (assist ±140/±280), same-foot = miss, skipped beats = miss, 3 misses in a row = stall. Taps are timestamped from the input event and mapped to the audio clock via `getOutputTimestamp()`, plus a learned offset: the game adapts to your device latency within a few strokes and saves it after each run.
 - **Flow meter → Adrenaline** (6 s: bigger boosts, half-time pedalling allowed, creature drops back).
 - **Procedural music**: kick/taiko/hats/rim, bass, detuned pads, eerie bells with delay, drone, horror cluster. Stems crossfade with tension (creature distance) and flow.
 - **Track**: seeded endless trail from integrated noise-driven curvature and grade, chunked 100 m terrain strips with vertex colours, Poisson-disk instanced pines, dead trees, rocks, and props (abandoned bikes, signs, tents). The forest gets darker and deader with distance.

@@ -24,8 +24,8 @@ export interface JudgeWindows {
   good: number;
 }
 
-export const DEFAULT_WINDOWS: JudgeWindows = { perfect: 0.05, good: 0.1 };
-export const ASSIST_WINDOWS: JudgeWindows = { perfect: 0.075, good: 0.15 };
+export const DEFAULT_WINDOWS: JudgeWindows = { perfect: 0.1, good: 0.2 };
+export const ASSIST_WINDOWS: JudgeWindows = { perfect: 0.14, good: 0.28 };
 
 export class RhythmJudge {
   windows: JudgeWindows = { ...DEFAULT_WINDOWS };

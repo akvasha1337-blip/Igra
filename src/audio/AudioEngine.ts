@@ -32,6 +32,7 @@ export class AudioEngine {
   private droneOsc: OscillatorNode[] = [];
   private droneGain: GainNode;
   private started = false;
+  readonly analyser: AnalyserNode;
 
   /** 0 = safe, 1 = about to be caught. Drives the mix. */
   tension = 0;
@@ -51,6 +52,9 @@ export class AudioEngine {
     this.master = ctx.createGain();
     this.master.gain.value = 0.9;
     this.master.connect(comp).connect(ctx.destination);
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = 2048;
+    comp.connect(this.analyser);
 
     this.musicFilter = ctx.createBiquadFilter();
     this.musicFilter.type = 'lowpass';
@@ -65,7 +69,7 @@ export class AudioEngine {
       g.connect(this.musicBus);
       return g;
     };
-    this.stems = { drums: mk(0.9), bass: mk(0.5), pads: mk(0.22), arp: mk(0.25), horror: mk(0) };
+    this.stems = { drums: mk(1.0), bass: mk(0.45), pads: mk(0.18), arp: mk(0.22), horror: mk(0) };
 
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
@@ -116,6 +120,8 @@ export class AudioEngine {
   }
 
   async unlock() {
+    // iOS: play through the ringer/silent switch like a music app
+    try { const as = (navigator as any).audioSession; if (as) as.type = 'playback'; } catch { /* ignore */ }
     if (this.ctx.state !== 'running') await this.ctx.resume();
     // iOS needs a sound started inside the gesture.
     const s = this.ctx.createBufferSource();
@@ -234,7 +240,8 @@ export class AudioEngine {
     const detune = (this.tension * 35) * (index % 2 ? 1 : -1);
 
     // Drums: a kick on every beat is the pedal pulse. Heavier taiko on the downbeat.
-    this.kick(t, bib === 0 ? 1 : 0.7);
+    this.kick(t, bib === 0 ? 1 : 0.8);
+    this.knock(t, bib === 0);
     if (bib === 0) this.taiko(t, 0.5);
     if (bib === 2 && bar % 2 === 1) this.taiko(t + spb * 0.5, 0.3);
     this.hat(t + spb / 2, 0.11 + this.flow * 0.08);
@@ -267,11 +274,35 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
   }
 
+  /** The pedal cue: a dry, mid-range knock that small phone/laptop speakers reproduce. */
+  private knock(t: number, accent: boolean) {
+    const o = this.ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(accent ? 1100 : 800, t);
+    o.frequency.exponentialRampToValueAtTime(accent ? 700 : 520, t + 0.06);
+    const g = this.ctx.createGain();
+    this.env(g, t, accent ? 0.55 : 0.42, 0.001, 0.09);
+    o.connect(g).connect(this.stems.drums);
+    o.start(t);
+    o.stop(t + 0.12);
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.noise;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 2400;
+    bp.Q.value = 2;
+    const ng = this.ctx.createGain();
+    this.env(ng, t, 0.5, 0.001, 0.03);
+    s.connect(bp).connect(ng).connect(this.stems.drums);
+    s.start(t, Math.random());
+    s.stop(t + 0.05);
+  }
+
   private kick(t: number, v: number) {
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
-    o.frequency.setValueAtTime(130, t);
-    o.frequency.exponentialRampToValueAtTime(42, t + 0.14);
+    o.frequency.setValueAtTime(190, t);
+    o.frequency.exponentialRampToValueAtTime(48, t + 0.14);
     this.env(g, t, v, 0.003, 0.35);
     o.connect(g).connect(this.stems.drums);
     o.start(t);
@@ -524,7 +555,7 @@ export class AudioEngine {
     this.breathGain.gain.setTargetAtTime(breath, t, this.creatureSilenced ? 0.05 : 0.3);
     this.stems.horror.gain.setTargetAtTime(ten * ten * 0.07, t, 0.4);
     this.droneGain.gain.setTargetAtTime(0.25 + ten * 0.5, t, 0.5);
-    this.stems.drums.gain.setTargetAtTime(0.85 + ten * 0.3, t, 0.4);
+    this.stems.drums.gain.setTargetAtTime(1.0 + ten * 0.2, t, 0.4);
     this.stems.pads.gain.setTargetAtTime(this.creatureSilenced ? 0.05 : 0.22, t, 0.3);
     for (const o of this.horrorVoices) o.detune.setTargetAtTime(Math.sin(t * 0.7) * 40 * ten, t, 0.3);
     for (const o of this.droneOsc) o.detune.setTargetAtTime(Math.sin(t * 0.31) * 25 * ten, t, 0.5);
