@@ -35,6 +35,19 @@ export class Input {
     return this.locked || performance.now() - this.lastMouse < 3000;
   }
 
+  get backHeld() {
+    return this.keys.has('KeyX') || this.keys.has('Backspace') || this.touchBack;
+  }
+  private touchBack = false;
+  bindBackButton(el: HTMLElement) {
+    const on = (e: Event) => { e.preventDefault(); e.stopPropagation(); this.touchBack = true; };
+    const off = (e: Event) => { e.preventDefault(); this.touchBack = false; };
+    el.addEventListener('pointerdown', on);
+    el.addEventListener('pointerup', off);
+    el.addEventListener('pointercancel', off);
+    el.addEventListener('pointerleave', off);
+  }
+
   get lookBack() {
     return this.keyLook || this.touchLook || this.padLook;
   }

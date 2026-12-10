@@ -22,11 +22,11 @@ const TRAIL_BONUS = 0.18; // a little extra flow on packed dirt
 const ROLL_MUD = 1.3; // plus extra drag below: slows you hard at speed, never traps you
 const ROLL_BUSH = 1.2;
 const PUSH = 0.75; // m/s per full pedal stroke
-const MAX_SPEED = 30;
+const MAX_SPEED = 28;
 const CREATURE_START = 50;
 const CATCH_DIST = 6;
 const CATCH_TIME = 1.2;
-const CRASH_TIME = 1.6;
+const CRASH_TIME = 2.8; // fall, lie there, get up, look back, pick the bike up, remount
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -93,6 +93,8 @@ export class Game {
   private glimpseT = 0;
   private nextSnap = 3;
   private nextHeart = 0;
+  private nextVoice = 4;
+  private nextSlap = 1;
 
   // feel
   private runTime = 0;
@@ -109,7 +111,7 @@ export class Game {
 
   private el = {
     hud: $('hud'), dist: $('dist'), speed: $('speed'), cdist: $('cdist'), judge: $('judge'),
-    cadence: $('cadence'), flowBar: $('flowBar'), vignette: $('vignette'), lockHint: $('lockHint'),
+    cadence: $('cadence'), backBtn: $('backBtn'), flowBar: $('flowBar'), vignette: $('vignette'), lockHint: $('lockHint'),
     flash: $('flash'), debug: $('debug'), black: $('black'), title: $('titleScreen'), pause: $('pauseScreen'),
     dead: $('deadScreen'), deadStats: $('deadStats'), calib: $('calib'), seedInfo: $('seedInfo'), lookBtn: $('lookBtn'),
   };
@@ -156,6 +158,7 @@ export class Game {
       if (this.state === 'playing' && !this.bot) this.pauseGame();
     };
     this.input.bindLookBackButton(this.el.lookBtn);
+    this.input.bindBackButton(this.el.backBtn);
     this.bindUi();
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('visibilitychange', () => {
@@ -320,7 +323,7 @@ export class Game {
     this.state = 'dying';
     this.dyingT = 0;
     this.el.hud.classList.add('hidden');
-    this.audio.roar(0.7);
+    this.audio.scream(1, true);
     const kinds = (['slam', 'devour', 'tear', 'drag'] as const).filter((k) => k !== this.killKind);
     this.killKind = kinds[Math.floor(Math.random() * kinds.length)];
     this.killHits = 0;
@@ -361,7 +364,7 @@ export class Game {
     if (T < 0.85) {
       // still rolling, head turned back over the shoulder as it closes the last metres
       this.v = Math.max(0, this.v - dt * 8);
-      this.creatureDist = Math.max(1.6, this.creatureDist - dt * 14);
+      this.creatureDist = Math.max(3.8, this.creatureDist - dt * 14);
       c.reach = clamp((T - 0.35) * 2.5, 0, 1);
       this.placeRider(dt);
       this.placeBlob(dt);
@@ -375,6 +378,7 @@ export class Game {
       this.camDetached = true;
       this.killCam.copy(this.camera.getWorldPosition(this.kv));
       this.killDir.set(c.root.position.x - this.killCam.x, 0, c.root.position.z - this.killCam.z).normalize();
+      this.audio?.scream(1, true);
       this.audio?.roar(1);
       this.hitFx(1);
       c.reach = 1;
@@ -396,11 +400,11 @@ export class Game {
         if (n > this.killHits - 1 && u > 0.62 && this.killHits <= n) {
           this.killHits = n + 1;
           this.hitFx(1.2);
-          this.audio?.roar(0.5);
+          if (Math.random() < 0.6) this.audio?.scream(0.8, true);
         }
         const lift = u < 0.62 ? Math.sin((u / 0.62) * Math.PI * 0.5) : 1 - (u - 0.62) / 0.38;
         const h = lerp(0.25, 3.6, Math.max(0, lift));
-        cam.position.set(C.x + toCam.x * 1.1, ground(C.x, C.z) + h, C.z + toCam.z * 1.1);
+        cam.position.set(C.x + toCam.x * 3.4, ground(C.x, C.z) + h * 1.3, C.z + toCam.z * 3.4);
         c.reach = 0.5 + lift * 0.5;
         c.jawOverride = 0.9;
         c.headWorld(this.kh);
@@ -443,7 +447,7 @@ export class Game {
         if (k >= 1.5) {
           if (this.retro.split === 0) {
             this.hitFx(1.5);
-            this.audio?.roar(1);
+            this.audio?.scream(1, true);
           }
           this.retro.split = clamp((k - 1.5) / 0.35, 0.01, 1);
           this.retro.blood = 0.7;
@@ -453,12 +457,12 @@ export class Game {
       case 'drag': {
         // grabbed by the leg and dragged back up the mountain, into the dark
         const dragDist = k * 5.5;
-        const cx = this.killCam.x + this.killDir.x * (dragDist + 1.2);
-        const cz = this.killCam.z + this.killDir.z * (dragDist + 1.2);
+        const cx = this.killCam.x + this.killDir.x * (dragDist + 3.6);
+        const cz = this.killCam.z + this.killDir.z * (dragDist + 3.6);
         C.set(cx, ground(cx, cz), cz);
         c.root.rotation.set(0, Math.atan2(this.killDir.x, this.killDir.z), 0); // walking away, you in tow
-        const px = cx - this.killDir.x * 1.6;
-        const pz = cz - this.killDir.z * 1.6;
+        const px = cx - this.killDir.x * 3.6;
+        const pz = cz - this.killDir.z * 3.6;
         cam.position.set(px + Math.sin(k * 9) * 0.15, ground(px, pz) + 0.3 + Math.abs(Math.sin(k * 14)) * 0.15, pz);
         c.headWorld(this.kh);
         cam.lookAt(this.kh);
@@ -649,6 +653,13 @@ export class Game {
       this.crashT -= dt;
       this.v = 0;
       if (this.crashT <= 0) this.flashJudge('GO', 'smooth', 0.4);
+    } else if (this.input.backHeld && this.v < 1.5) {
+      // walk the bike backwards out of trouble
+      this.v = 0;
+      this.pendingBoost = 0;
+      this.x -= fx * 1.8 * dt;
+      this.z -= fz * 1.8 * dt;
+      this.creatureDist -= 1.8 * dt;
     } else {
       this.v = clamp(this.v + accel * dt + release, 0, MAX_SPEED);
     }
@@ -700,8 +711,13 @@ export class Game {
     this.placeCamera(dt, this.input.lookBack);
   }
 
+  private crashSide = 1;
+  private crashLook = 0;
+  private crashPitch = 0;
   private crash() {
     this.crashT = CRASH_TIME;
+    this.crashSide = Math.random() < 0.5 ? -1 : 1;
+    setTimeout(() => this.state === 'playing' && this.audio?.gasp(), 700);
     this.crashes++;
     this.v = 0;
     this.pendingBoost = 0;
@@ -728,7 +744,8 @@ export class Game {
         this.lungeState = 'lunge';
         this.lungeT = 0.9;
         audio.creatureSilenced = false;
-        audio.roar(1);
+        audio.scream(1);
+        audio.roar(0.6);
         this.shake = 0.8;
       } else if (this.lungeState === 'lunge' && this.lungeT <= 0) {
         this.lungeState = 'none';
@@ -763,6 +780,19 @@ export class Game {
       audio.whisper(-side, -ahead);
     }
     if (this.ghost.root.visible) this.ghost.animate(3, dt);
+    // its voice: groans at range, shrieks and screams as it closes in, wet slaps of hands on the ground
+    this.nextVoice -= dt;
+    if (this.nextVoice <= 0 && d < 70) {
+      if (d < 22 && Math.random() < 0.55) audio.scream(0.6 + tension * 0.4);
+      else if (Math.random() < 0.6) audio.groan();
+      else audio.scream(0.35);
+      this.nextVoice = lerp(6, 2.2, tension) + Math.random() * 2.5;
+    }
+    this.nextSlap -= dt;
+    if (this.nextSlap <= 0 && d < 45 && this.lungeState !== 'silent') {
+      audio.slap((Math.random() - 0.5) * 3, d, 0.3 + tension * 0.6);
+      this.nextSlap = Math.max(0.18, 0.9 - this.creatureSpeed * 0.035) * (0.7 + Math.random() * 0.6);
+    }
     if (tension > 0.45) {
       this.nextHeart -= dt;
       if (this.nextHeart <= 0) {
@@ -843,13 +873,61 @@ export class Game {
     c.root.rotation.y = this.yaw;
     const pitch = Math.atan(this.grade) * 0.8;
     const lean = clamp(-this.turnRate * this.v * 0.035, -0.4, 0.4);
-    const crashRoll = this.crashT > 0 ? Math.sin((CRASH_TIME - this.crashT) * 3) * 0.5 * (this.crashT / CRASH_TIME) : 0;
     c.tilt.rotation.x = lerp(c.tilt.rotation.x, pitch, Math.min(1, dt * 5));
-    c.tilt.rotation.z = lerp(c.tilt.rotation.z, lean + crashRoll, Math.min(1, dt * 6));
+    if (this.crashT > 0) this.crashPose(c);
+    else {
+      c.eyeOverride = null;
+      this.crashLook = this.crashPitch = 0;
+      c.tilt.rotation.z = lerp(c.tilt.rotation.z, lean, Math.min(1, dt * 6));
+    }
     const target = this.strokes % 2 ? 1 : -1; // body rocks with each stroke
     c.push = lerp(c.push, this.v > 0.5 ? target : 0, Math.min(1, dt * 6));
     c.steer = clamp(this.turnRate / 2, -1, 1);
     c.animate(this.v, dt);
+  }
+
+  private cp = new THREE.Vector3();
+  private cq = new THREE.Quaternion();
+  /** Crash animation, driven by how far through the crash we are. */
+  private crashPose(c: Cockpit) {
+    const u = 1 - this.crashT / CRASH_TIME;
+    const side = this.crashSide;
+    const ease = (a: number, b: number) => clamp((u - a) / (b - a), 0, 1);
+    const sm = (x: number) => x * x * (3 - 2 * x);
+    // the bike: goes down, lies there, gets hauled back up
+    const down = sm(ease(0, 0.1)) * (1 - sm(ease(0.62, 0.84)));
+    c.tilt.rotation.z = side * 1.45 * down;
+    // the rider's head, in bike-root space (+x is the rider's left)
+    const riding = new THREE.Vector3(0, 1.42, -0.02);
+    const ground = new THREE.Vector3(-side * 1.15, 0.32, 0.35);
+    const standing = new THREE.Vector3(-side * 0.75, 1.68, -0.35);
+    const p = this.cp;
+    let roll = 0;
+    if (u < 0.12) {
+      const k = sm(ease(0, 0.12));
+      p.copy(riding).lerp(ground, k);
+      roll = side * 1.3 * k;
+    } else if (u < 0.44) {
+      p.copy(ground).add(new THREE.Vector3(0, Math.sin(u * 40) * 0.01, 0));
+      roll = side * 1.3;
+    } else if (u < 0.6) {
+      const k = sm(ease(0.44, 0.58));
+      p.copy(ground).lerp(standing, k);
+      roll = side * 1.3 * (1 - k);
+    } else if (u < 0.86) {
+      p.copy(standing);
+    } else {
+      p.copy(standing).lerp(riding, sm(ease(0.86, 1)));
+    }
+    // nervous glance back over the shoulder while getting up, then down at the bike
+    this.crashLook = Math.sin(ease(0.5, 0.66) * Math.PI) * Math.PI * 0.85 * -side + (u > 0.5 && u < 0.66 ? (Math.random() - 0.5) * 0.08 : 0);
+    this.crashPitch = u < 0.12 ? 0 : u < 0.44 ? 0.15 : Math.sin(ease(0.62, 0.9) * Math.PI) * -0.75;
+    // express the pose in the (rolled, pitched) bike frame
+    c.tilt.updateMatrix();
+    const inv = this.cq.copy(c.tilt.quaternion).invert();
+    const rollQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), roll);
+    c.eyeOverride = { pos: p.clone().applyQuaternion(inv), quat: inv.clone().multiply(rollQ) };
+    if (u > 0.5 && u < 0.6) this.shake = Math.max(this.shake, 0.25);
   }
 
   private posOnPath(arc: number, out: THREE.Vector3) {
@@ -886,8 +964,8 @@ export class Game {
   private placeCamera(dt: number, lookBack: boolean) {
     this.lookBackT = lerp(this.lookBackT, lookBack ? 1 : 0, Math.min(1, dt * 9));
     const lookOffset = Math.atan2(Math.sin(this.lookYaw - this.yaw), Math.cos(this.lookYaw - this.yaw));
-    const yaw = Math.PI + lookOffset + this.lookBackT * Math.PI * 0.92;
-    const pitch = lerp(this.pitch, 0.05, this.lookBackT);
+    const yaw = Math.PI + lookOffset + this.lookBackT * Math.PI * 0.92 + this.crashLook;
+    const pitch = lerp(this.pitch, 0.05, this.lookBackT) + this.crashPitch;
     const shake = this.shake * 0.04;
     // the camera looks down its -z; turned by PI it looks along the bike's +z, which flips the pitch sign
     this.camera.rotation.set(-pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, 0, 'YXZ');
@@ -921,7 +999,10 @@ export class Game {
     const active = this.state === 'playing' || this.state === 'dying';
     this.el.vignette.style.opacity = active ? String(Math.min(1, tension * 1.1)) : '0';
     this.el.debug.classList.toggle('hidden', !this.debugOn);
-    if (!active) return;
+    if (!active) {
+      this.el.backBtn.classList.add('hidden');
+      return;
+    }
     this.el.dist.textContent = `${Math.floor(this.arc)} m`;
     this.el.speed.textContent = `${Math.round(this.v * 3.6)} km/h${this.onTrail ? '' : ' · off-trail'}`;
     this.el.cdist.textContent = this.settings.showDistance ? `it: ${Math.floor(this.creatureDist)} m` : '';
@@ -931,6 +1012,7 @@ export class Game {
     const smooth = spm > 0 && this.cadence.isSmooth();
     this.el.cadence.textContent = spm > 0 ? `${spm} strokes/min${smooth ? ' · SMOOTH' : ''}` : 'tap left / right to pedal';
     this.el.cadence.classList.toggle('smooth', smooth);
+    this.el.backBtn.classList.toggle('hidden', !(this.state === 'playing' && this.crashT <= 0 && this.v < 1.5 && this.runTime > 2));
     const wantHint = matchMedia('(pointer: fine)').matches && !this.input.locked && !this.bot && this.state === 'playing';
     this.el.lockHint.classList.toggle('hidden', !wantHint);
 

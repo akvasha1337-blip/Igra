@@ -589,6 +589,162 @@ export class AudioEngine {
     s.stop(t + 0.4);
   }
 
+  private distCurve: Float32Array | null = null;
+  private distortion(): WaveShaperNode {
+    if (!this.distCurve) {
+      const n = 1024;
+      this.distCurve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = (i / (n - 1)) * 2 - 1;
+        this.distCurve[i] = Math.tanh(x * 4) * 0.9;
+      }
+    }
+    const w = this.ctx.createWaveShaper();
+    w.curve = this.distCurve as Float32Array<ArrayBuffer>;
+    w.oversample = '2x';
+    return w;
+  }
+
+  /**
+   * The creature's scream: a choir of torn, detuned voices sliding up then collapsing,
+   * pushed through vocal formants and distortion, positioned on the creature.
+   */
+  scream(intensity = 1, near = false) {
+    if (this.creatureSilenced && !near) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const dur = 1.2 + Math.random() * 0.9;
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.exponentialRampToValueAtTime(0.5 + intensity * 0.6, t + 0.08);
+    out.gain.setValueAtTime(0.5 + intensity * 0.6, t + dur * 0.6);
+    out.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const dist = this.distortion();
+    dist.connect(out);
+    out.connect(near ? this.master : this.creaturePanner);
+    out.connect(this.reverbSend);
+    const voices = 4;
+    for (let v = 0; v < voices; v++) {
+      const base = 380 + Math.random() * 320;
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(base * 0.7, t);
+      o.frequency.exponentialRampToValueAtTime(base * (1.5 + Math.random() * 0.6), t + dur * 0.35);
+      o.frequency.exponentialRampToValueAtTime(base * 0.45, t + dur);
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 6 + Math.random() * 9;
+      const vibAmt = ctx.createGain();
+      vibAmt.gain.value = base * 0.06;
+      vib.connect(vibAmt).connect(o.frequency);
+      // two vowel formants ("aah" sliding to "eee")
+      for (const [f0, f1, q] of [[800, 400, 6], [1200, 2600, 8]] as const) {
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.Q.value = q;
+        bp.frequency.setValueAtTime(f0, t);
+        bp.frequency.linearRampToValueAtTime(f1, t + dur);
+        const g = ctx.createGain();
+        g.gain.value = 0.5 / voices;
+        o.connect(bp).connect(g).connect(dist);
+      }
+      o.start(t);
+      vib.start(t);
+      o.stop(t + dur);
+      vib.stop(t + dur);
+    }
+    // breath noise riding the scream
+    const s = ctx.createBufferSource();
+    s.buffer = this.noise;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.value = 2200;
+    hp.Q.value = 1;
+    const ng = ctx.createGain();
+    ng.gain.value = 0.25;
+    s.connect(hp).connect(ng).connect(dist);
+    s.start(t, Math.random());
+    s.stop(t + dur);
+  }
+
+  /** A low, wet, many-throated groan. */
+  groan() {
+    if (this.creatureSilenced) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const dur = 1.8 + Math.random() * 1.2;
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.exponentialRampToValueAtTime(0.9, t + 0.4);
+    out.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const dist = this.distortion();
+    dist.connect(out);
+    out.connect(this.creaturePanner);
+    out.connect(this.reverbSend);
+    for (let v = 0; v < 3; v++) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      const f = 55 + v * 23 + Math.random() * 10;
+      o.frequency.setValueAtTime(f, t);
+      o.frequency.linearRampToValueAtTime(f * (0.7 + Math.random() * 0.2), t + dur);
+      const trem = ctx.createOscillator();
+      trem.frequency.value = 9 + Math.random() * 14; // vocal-fry rattle
+      const tg = ctx.createGain();
+      tg.gain.value = 0.5;
+      const amp = ctx.createGain();
+      amp.gain.value = 0.5;
+      trem.connect(tg).connect(amp.gain);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(500, t);
+      bp.frequency.linearRampToValueAtTime(300, t + dur);
+      bp.Q.value = 3;
+      o.connect(bp).connect(amp).connect(dist);
+      o.start(t);
+      trem.start(t);
+      o.stop(t + dur);
+      trem.stop(t + dur);
+    }
+  }
+
+  /** Wet slap of a hand hitting the ground as it crawls. */
+  slap(x: number, z: number, v = 0.6) {
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const p = new PannerNode(ctx, { panningModel: 'HRTF', refDistance: 8, rolloffFactor: 0.7, positionX: x, positionZ: z });
+    p.connect(this.master);
+    const s = ctx.createBufferSource();
+    s.buffer = this.noise;
+    const lp = ctx.createBiquadFilter();
+    lp.frequency.value = 700 + Math.random() * 600;
+    const g = ctx.createGain();
+    this.env(g, t, v, 0.002, 0.12);
+    s.connect(lp).connect(g).connect(p);
+    s.start(t, Math.random());
+    s.stop(t + 0.2);
+  }
+
+  /** Ragged panicked breath (after a crash). */
+  gasp() {
+    const t = this.ctx.currentTime;
+    for (let k = 0; k < 3; k++) {
+      const tt = t + k * 0.42;
+      const s = this.ctx.createBufferSource();
+      s.buffer = this.noise;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 2;
+      bp.frequency.setValueAtTime(k % 2 ? 900 : 1400, tt);
+      bp.frequency.linearRampToValueAtTime(k % 2 ? 700 : 1900, tt + 0.3);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, tt);
+      g.gain.exponentialRampToValueAtTime(0.35, tt + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, tt + 0.35);
+      s.connect(bp).connect(g).connect(this.master);
+      s.start(tt, Math.random());
+      s.stop(tt + 0.4);
+    }
+  }
+
   /** Bone crunch for the kill animations. */
   crunch() {
     const t = this.ctx.currentTime;

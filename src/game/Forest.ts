@@ -141,6 +141,12 @@ export class Forest {
   private matFlat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   private matMud = new THREE.MeshPhongMaterial({ color: 0x2a1d12, shininess: 90, specular: 0x6a6050 });
   private geoMud = new THREE.CircleGeometry(1, 10).rotateX(-Math.PI / 2);
+  private matPost = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x111111 });
+  private geoPost = mergeGeometries([
+    colorGeo(new THREE.BoxGeometry(0.12, 1.1, 0.12).translate(0, 0.55, 0), new THREE.Color(0x6a5a48)),
+    colorGeo(new THREE.BoxGeometry(0.14, 0.2, 0.14).translate(0, 1.0, 0), new THREE.Color(0xe8e2d0), 0),
+    colorGeo(new THREE.BoxGeometry(0.14, 0.08, 0.14).translate(0, 0.84, 0), new THREE.Color(0xd2551e), 0),
+  ])!;
   private matSoft = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   private geo = { pine: pine(), birch: birch(), dead: deadTree(), bush: bush(), fern: fern(), grass: grassTuft(), rock: rock(), log: log(), ...props() };
   private q = new THREE.Quaternion();
@@ -215,7 +221,7 @@ export class Forest {
     // ---- terrain ----
     const pos = new Float32Array(n * n * 3);
     const col = new Float32Array(n * n * 3);
-    const dirt = new THREE.Color(0x6e4c31);
+    const dirt = new THREE.Color(0x9a7048);
     const grassA = new THREE.Color(0x2d4a1f);
     const grassB = new THREE.Color(0x4a5a26);
     const moss = new THREE.Color(0x1f3318);
@@ -235,7 +241,7 @@ export class Forest {
         const steep = T.steepness(x, z);
         if (steep > 0.55) c.lerp(stone, Math.min(1, (steep - 0.55) * 3));
         const edge = tr.dist - tr.halfWidth;
-        if (edge < 1.2) c.lerp(dirt, Math.min(1, (1.2 - edge) / 1.2));
+        if (edge < 0.6) c.lerp(dirt, Math.min(1, (0.6 - edge) / 0.9 + 0.35));
         const v = 0.85 + hash2(seed, i + tx * 97, j + tz * 89) * 0.3;
         col[k] = c.r * v;
         col[k + 1] = c.g * v;
@@ -279,8 +285,8 @@ export class Forest {
     const deadRatio = Math.min(0.55, 0.08 + Math.max(0, tz) * 0.02); // the forest sickens as you descend
     // density varies: clearings and thickets
     const dens = 0.55 + noise2(seed + 50, tx * 0.7, tz * 0.7) * 0.7;
-    for (let a = 0; a < 260 * dens; a++) {
-      const p = sample(1.7, 2.2);
+    for (let a = 0; a < 170 * dens; a++) {
+      const p = sample(3.0, 3.6);
       if (!p) continue;
       const s = 0.7 + rng() * 0.8;
       const roll = rng();
@@ -288,8 +294,8 @@ export class Forest {
       put(kind, p.x, p.z, this.sc.set(s, s * (0.9 + rng() * 0.3), s), rng() * 6.28, kind === 'dead' ? (rng() - 0.5) * 0.3 : 0, 0.3);
       obstacles.push({ x: p.x, z: p.z, r: 0.35 * s + 0.1, kind: 'tree' });
     }
-    for (let a = 0; a < 80; a++) {
-      const p = sample(1.1, 0.6);
+    for (let a = 0; a < 45; a++) {
+      const p = sample(1.1, 1.4);
       if (!p) continue;
       const s = 0.7 + rng() * 0.7;
       put('bush', p.x, p.z, this.sc.set(s, s * 0.8, s), rng() * 6.28);
@@ -368,6 +374,27 @@ export class Forest {
     if (muds.length) {
       const im = new THREE.InstancedMesh(this.geoMud, this.matMud, muds.length);
       muds.forEach((m, i) => im.setMatrixAt(i, m));
+      im.computeBoundingSphere();
+      group.add(im);
+      disposables.push(im);
+    }
+
+    // ---- trail markers: pale painted posts along every trail so the routes read at a glance ----
+    const posts: THREE.Matrix4[] = [];
+    const firstTrail = Math.floor(x0 / 40) - 1;
+    for (let i = firstTrail; i <= firstTrail + 3; i++) {
+      for (let zz = Math.ceil(z0 / 18) * 18; zz < z0 + TILE; zz += 18) {
+        const side = (Math.floor(zz / 18) + i) % 2 ? 1 : -1;
+        const px = T.trailCentre(i, zz) + side * (T.trailHalfWidth(i) + 0.5);
+        if (px < x0 || px >= x0 + TILE) continue;
+        this.v.set(px, T.height(px, zz), zz);
+        this.q.identity();
+        posts.push(new THREE.Matrix4().compose(this.v, this.q, this.sc.set(1, 1, 1)));
+      }
+    }
+    if (posts.length) {
+      const im = new THREE.InstancedMesh(this.geoPost, this.matPost, posts.length);
+      posts.forEach((m, i) => im.setMatrixAt(i, m));
       im.computeBoundingSphere();
       group.add(im);
       disposables.push(im);

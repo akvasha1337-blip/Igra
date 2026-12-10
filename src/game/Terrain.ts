@@ -14,10 +14,10 @@ export interface TrailInfo {
 export class Terrain {
   constructor(readonly seed: number) {}
 
-  /** Downhill profile along z: mostly 0.2..0.5 grade, with steep chutes and flatter benches. */
+  /** Downhill profile along z: mostly 0.3..0.7 grade, with steep chutes and flatter benches. */
   private profile(z: number): number {
     const s = this.seed;
-    return -0.3 * z - 26 * noise1(s + 1, z / 140) - 7 * noise1(s + 2, z / 45);
+    return -0.46 * z - 30 * noise1(s + 1, z / 140) - 8 * noise1(s + 2, z / 45);
   }
 
   height(x: number, z: number): number {
@@ -37,7 +37,7 @@ export class Terrain {
   }
 
   trailHalfWidth(i: number): number {
-    return ((i % 4) + 4) % 4 === 0 ? 2.4 : 1.1; // every 4th is a wide old fire road
+    return ((i % 4) + 4) % 4 === 0 ? 3.0 : 1.7; // every 4th is a wide old fire road
   }
 
   trail(x: number, z: number): TrailInfo {
