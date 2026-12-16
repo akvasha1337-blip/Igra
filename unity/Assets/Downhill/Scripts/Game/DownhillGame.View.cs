@@ -129,7 +129,9 @@ namespace Downhill
                 retroMat.SetFloat("_Blood", retroBlood);
                 retroMat.SetFloat("_Split", retroSplit);
                 retroMat.SetFloat("_Aspect", W / Mathf.Max(1, H));
-                retroMat.SetFloat("_OutLinear", QualitySettings.activeColorSpace == ColorSpace.Linear ? 1 : 0);
+                // only pre-linearise if the target really re-encodes to sRGB on write: in Linear projects
+                // the IMGUI pass can still draw to a non-sRGB back buffer, which made the frame far too dark
+                retroMat.SetFloat("_OutLinear", QualitySettings.activeColorSpace == ColorSpace.Linear && GL.sRGBWrite ? 1 : 0);
                 Graphics.DrawTexture(new Rect(0, 0, W, H), rt, retroMat);
                 bool active = state == GameState.Playing || state == GameState.Dying;
                 if (active && retroTension > 0.01f)
