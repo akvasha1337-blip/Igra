@@ -1,8 +1,14 @@
 // Game orchestration: first-person free ride down an open mountainside, chased by the creature.
 import * as THREE from 'three';
 import { AudioEngine } from '../audio/AudioEngine';
+import { DEMO_CONFIG } from '../config/demo';
+import { hideFallback, settles, showFallback } from '../core/fallback';
 import { Retro } from '../core/Retro';
 import { clamp, dailySeedString, lerp, randomSeedString, seedFromString } from '../core/rng';
+import { MetricsOverlay } from '../analytics/MetricsOverlay';
+import { PlaytestMetrics } from '../analytics/playtestMetrics';
+import { DemoDirector, Ending } from '../demo/DemoDirector';
+import { FinishLights } from '../demo/FinishLights';
 import { Cadence, Side } from './Cadence';
 import { Forest, Obstacle } from './Forest';
 import { Input } from './Input';
@@ -10,7 +16,8 @@ import { Cockpit, CreatureModel } from './Models';
 import { loadBest, loadSettings, saveBest, saveSettings, Settings } from './Settings';
 import { Terrain } from './Terrain';
 
-type State = 'title' | 'playing' | 'paused' | 'dying' | 'dead';
+type State = 'title' | 'playing' | 'paused' | 'dying' | 'dead' | 'respawning' | 'escaping' | 'ended';
+type RunMode = 'demo' | 'endless';
 type BotMode = 'ride' | 'idle' | null;
 
 // ---- tuning ----
@@ -22,10 +29,12 @@ const TRAIL_BONUS = 0.18; // a little extra flow on packed dirt
 const ROLL_MUD = 1.3; // plus extra drag below: slows you hard at speed, never traps you
 const ROLL_BUSH = 1.2;
 const PUSH = 0.75; // m/s per full pedal stroke
-const MAX_SPEED = 28;
+export const MAX_SPEED = 28;
 const CREATURE_START = 50;
 const CATCH_DIST = 6;
 const CATCH_TIME = 1.2;
+const RESPAWN_TIME = 1.8; // black screen between a demo death and getting back on
+const ESCAPE_TIME = 1.8; // riding into the light
 const CRASH_TIME = 2.8; // fall, lie there, get up, look back, pick the bike up, remount
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -62,6 +71,18 @@ export class Game {
   private botSide: Side = 'L';
   private botAxis: number | null = null;
   private debugOn = false;
+
+  // vertical slice
+  private director: DemoDirector | null = null;
+  private lights = new FinishLights();
+  private metrics: PlaytestMetrics;
+  private overlay: MetricsOverlay | null = null;
+  private readonly capture: boolean;
+  private runToken = 0;
+  private silentMode = false;
+  private stateT = 0;
+  private captionT = 0;
+  private lookSmooth = { yaw: 0, pitch: 0 };
 
   // rider
   x = 0;
@@ -122,12 +143,18 @@ export class Game {
     cadence: $('cadence'), backBtn: $('backBtn'), flowBar: $('flowBar'), vignette: $('vignette'), lockHint: $('lockHint'),
     flash: $('flash'), debug: $('debug'), black: $('black'), title: $('titleScreen'), pause: $('pauseScreen'),
     dead: $('deadScreen'), deadStats: $('deadStats'), calib: $('calib'), seedInfo: $('seedInfo'), lookBtn: $('lookBtn'),
+    caption: $('caption'), end: $('endScreen'), endTitle: $('endTitle'), endTag: $('endTag'), endStats: $('endStats'), blackText: $('blackText'),
   };
 
   constructor(canvas: HTMLCanvasElement) {
     const params = new URLSearchParams(location.search);
     this.bot = (params.get('bot') as BotMode) || null;
-    this.debugOn = params.has('debug');
+    this.capture = params.get('capture') === '1';
+    const wantMetrics = params.get('debug') === 'metrics' && !this.capture;
+    this.debugOn = params.has('debug') && !wantMetrics && !this.capture;
+    document.body.classList.toggle('capture', this.capture);
+    document.body.classList.toggle('nohud', this.capture && params.get('hud') === '0');
+    document.body.classList.toggle('demoOnly', params.get('demo') === '1' || this.capture);
     this.seedStr = params.get('seed') || randomSeedString();
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -144,7 +171,7 @@ export class Game {
     this.ghost.root.visible = false;
     this.blob.root.visible = false;
     this.fireflies = this.makeFireflies();
-    this.scene.add(this.fireflies);
+    this.scene.add(this.fireflies, this.lights.root);
 
     this.terrain = new Terrain(seedFromString(this.seedStr));
     this.forest = new Forest(this.terrain);
@@ -156,10 +183,18 @@ export class Game {
       pedal: (side, t) => this.onPedal(side, t),
       pause: () => (this.state === 'playing' ? this.pauseGame() : this.state === 'paused' ? this.resume() : undefined),
       confirm: () => {
-        if (this.state === 'title' || this.state === 'dead') this.startRun(this.seedStr);
+        if (this.state === 'title') this.startDemo();
+        else if (this.state === 'dead') this.startRun(this.seedStr);
         else if (this.state === 'paused') this.resume();
       },
-      toggleDebug: () => (this.debugOn = !this.debugOn),
+      toggleDebug: () => {
+        if (!this.capture) this.debugOn = !this.debugOn;
+      },
+      restart: () => {
+        if (!this.capture || this.state === 'title') return;
+        if (this.director) this.startDemo();
+        else this.startRun(this.seedStr);
+      },
     });
     this.input.sensitivity = this.settings.sensitivity;
     this.input.onUnlock = () => {
@@ -171,10 +206,37 @@ export class Game {
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state === 'playing') this.pauseGame();
+      if (document.hidden) this.metrics.hidden();
+      else this.metrics.visible();
     });
+    window.addEventListener('pagehide', () => this.metrics.hidden());
+    window.addEventListener('pageshow', () => this.metrics.visible());
+    canvas.addEventListener('webglcontextlost', () => {
+      if (this.state === 'playing') this.pauseGame();
+      showFallback('GRAPHICS STOPPED', ['Your browser took the graphics card away from the game. This can happen after sleep or when many tabs are open.'], [{ label: 'RELOAD', run: () => location.reload() }]);
+    });
+    canvas.addEventListener('webglcontextrestored', () => hideFallback());
     this.resize();
+    this.metrics = this.makeMetrics();
+    if (wantMetrics)
+      this.overlay = new MetricsOverlay(this.metrics, { endpoint: DEMO_CONFIG.metricsEndpoint, feedbackUrl: DEMO_CONFIG.feedbackUrl, excluded: !!this.bot });
+    for (const type of ['pointerdown', 'keydown'] as const)
+      window.addEventListener(type, () => this.metrics.interaction(type === 'keydown' ? 'key' : 'pointer'), { capture: true, once: true });
     (window as any).__game = this; // for automated tests and console tinkering
     requestAnimationFrame(() => this.frame());
+  }
+
+  private makeMetrics() {
+    const files = [...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')] as PerformanceResourceTiming[];
+    return new PlaytestMetrics({
+      endpoint: DEMO_CONFIG.metricsEndpoint,
+      excluded: this.capture || !!this.bot,
+      debug: new URLSearchParams(location.search).has('debug'),
+      device: matchMedia('(pointer: coarse)').matches ? 'mobile' : 'desktop',
+      viewport: () => ({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 }),
+      checkpoints: DEMO_CONFIG.checkpoints,
+      transferredKb: Math.round(files.reduce((a, f) => a + (f.transferSize || 0), 0) / 1024),
+    });
   }
 
   private makeFireflies(): THREE.Points {
@@ -219,6 +281,16 @@ export class Game {
       saveSettings(s);
     });
 
+    const demoBtn = $<HTMLButtonElement>('btnDemo');
+    demoBtn.addEventListener('click', () => this.startDemo());
+    demoBtn.disabled = false; // it reads LOADING until the game can actually start
+    demoBtn.textContent = 'PLAY DEMO';
+    $('btnReplay').addEventListener('click', () => this.startDemo());
+    $('btnEndMenu').addEventListener('click', () => this.toTitle());
+    const feedback = $<HTMLAnchorElement>('btnFeedback');
+    if (DEMO_CONFIG.feedbackUrl) feedback.href = DEMO_CONFIG.feedbackUrl;
+    feedback.classList.toggle('hidden', !DEMO_CONFIG.feedbackUrl || this.capture);
+    $('metricsNote').classList.toggle('hidden', !DEMO_CONFIG.metricsEndpoint);
     $('btnRide').addEventListener('click', () => this.startRun(new URLSearchParams(location.search).get('seed') || randomSeedString()));
     $('btnDaily').addEventListener('click', () => this.startRun(dailySeedString()));
     $('btnResume').addEventListener('click', () => this.resume());
@@ -233,13 +305,19 @@ export class Game {
     this.el.seedInfo.textContent = `Best: ${loadBest()} m`;
   }
 
-  private show(screen: 'title' | 'pause' | 'dead' | null) {
+  private show(screen: 'title' | 'pause' | 'dead' | 'end' | null) {
+    this.el.end.classList.toggle('hidden', screen !== 'end');
     this.el.title.classList.toggle('hidden', screen !== 'title');
     this.el.pause.classList.toggle('hidden', screen !== 'pause');
     this.el.dead.classList.toggle('hidden', screen !== 'dead');
   }
 
   private toTitle() {
+    this.runToken++;
+    this.metrics.abandon('quit_to_menu');
+    this.director = null;
+    this.lights.hide();
+    this.clearDemoUi();
     this.audio?.stopRun();
     this.audio?.cut();
     this.input.releaseLock();
@@ -252,44 +330,96 @@ export class Game {
   }
 
   // ---------------- run lifecycle ----------------
-  private spawn() {
-    this.z = 8;
-    this.x = this.terrain.trailCentre(0, this.z);
-    this.yaw = this.lookYaw = Math.atan2(this.terrain.trailCentre(0, this.z + 6) - this.x, 6);
+  private spawn(trail = 0, z = 8) {
+    this.z = z;
+    this.x = this.terrain.trailCentre(trail, this.z);
+    this.yaw = this.lookYaw = Math.atan2(this.terrain.trailCentre(trail, this.z + 6) - this.x, 6);
     this.startH = this.terrain.height(this.x, this.z);
     this.off = this.vOff = this.airT = this.landDip = 0;
     this.air = false;
     this.crumbs = [];
     this.arc = 0;
     // a short history uphill so the creature has somewhere to be at the start
-    for (let k = 70; k > 0; k--) this.crumbs.push({ x: this.terrain.trailCentre(0, this.z - k), z: this.z - k, arc: -k });
+    for (let k = 70; k > 0; k--) this.crumbs.push({ x: this.terrain.trailCentre(trail, this.z - k), z: this.z - k, arc: -k });
     this.crumbs.push({ x: this.x, z: this.z, arc: 0 });
   }
 
-  async startRun(seedStr: string) {
-    if (!this.audio) this.audio = new AudioEngine();
-    const unlock = this.audio.unlock();
+  startDemo() {
+    return this.startRun(DEMO_CONFIG.seed, 'demo');
+  }
+
+  /** Must start inside a tap or key press. False if sound cannot start; a retry screen is then showing. */
+  private async startAudio(retry: () => void): Promise<boolean> {
+    if (this.silentMode && this.audio) return true;
+    const retryAction = { label: 'TRY AGAIN', run: retry };
+    try {
+      this.audio ??= new AudioEngine();
+    } catch {
+      showFallback('NO SOUND', ['This browser could not start its audio engine, and DOWNHILL needs it to run. Close other tabs or update the browser, then try again.'], [retryAction]);
+      return false;
+    }
+    if (await settles(this.audio.unlock(), 2500)) return true;
+    showFallback('SOUND IS BLOCKED', ['The browser did not let the game play sound. Check that the tab is not blocked and that a speaker or headphones are connected.', 'You will hear it before you see it, so sound is worth fixing.'], [
+      retryAction,
+      {
+        label: 'PLAY SILENT',
+        run: () => {
+          this.silentMode = true;
+          this.audio?.silence();
+          retry();
+        },
+      },
+    ]);
+    return false;
+  }
+
+  async startRun(seedStr: string, mode: RunMode = 'endless') {
+    const token = ++this.runToken;
+    const unlock = this.startAudio(() => void this.startRun(seedStr, mode));
     this.input.enableTilt();
     if (!this.bot && matchMedia('(pointer: fine)').matches) this.input.requestLock();
-    await unlock;
+    const ok = await unlock;
+    if (token !== this.runToken) return; // a newer start, or a quit, overtook this one
+    if (!ok || !this.audio) {
+      this.input.releaseLock();
+      return;
+    }
+    hideFallback();
+    this.audio.cut();
     this.audio.fadeIn();
+    this.metrics.beginRun(mode);
+    this.director = mode === 'demo' ? new DemoDirector(DEMO_CONFIG, this.capture) : null;
+    this.lights.hide();
+    this.clearDemoUi();
+    const buildStart = performance.now();
     this.seedStr = seedStr;
     this.terrain = new Terrain(seedFromString(seedStr));
     this.forest.reset(this.terrain);
     this.spawn();
     this.forest.update(this.x, this.z, 25);
+    this.metrics.worldBuilt(performance.now() - buildStart);
+    this.strokes = 0;
+    this.crashes = 0;
+    this.enterRide();
+    if (this.director) this.caption(this.controlsHint(), 9);
+  }
+
+  /** Put the rider on the bike with a clean slate, wherever spawn() left them. */
+  private enterRide() {
+    const audio = this.audio!;
+    this.input.takeMouseLook(); // drop movement made over the menus
+    this.lookSmooth.yaw = this.lookSmooth.pitch = 0;
+    this.lookBackT = 0;
     this.v = 3;
     this.pendingBoost = 0;
     this.pitch = 0.08;
     this.turnRate = 0;
     this.crashT = 0;
-    this.crashes = 0;
     this.creatureDist = CREATURE_START;
     this.catchTimer = 0;
     this.runTime = 0;
     this.flow = 0;
     this.adrenalineT = 0;
-    this.strokes = 0;
     this.shake = 0;
     this.nextGlimpse = 14;
     this.nextSnap = 2;
@@ -300,10 +430,12 @@ export class Game {
     this.ghost.root.visible = false;
     this.reattachCamera();
     this.cadence.reset();
-    this.audio.creatureSilenced = false;
-    this.audio.adrenaline = false;
-    this.audio.conductor.targetBpm = 60;
-    this.audio.startRun(60);
+    this.cockpit.root.visible = true;
+    audio.creatureSilenced = false;
+    audio.hush = false;
+    audio.adrenaline = false;
+    audio.conductor.targetBpm = 60;
+    audio.startRun(60);
     this.state = 'playing';
     this.show(null);
     this.el.hud.classList.remove('hidden');
@@ -311,10 +443,154 @@ export class Game {
     this.flashJudge('PEDAL', 'smooth', 1.2);
   }
 
+  // ---------------- vertical slice ----------------
+  private controlsHint() {
+    return matchMedia('(pointer: coarse)').matches
+      ? 'Tap left, right, left, right to pedal. Tilt or drag sideways to steer.'
+      : 'Click left, right, left, right to pedal. Move the mouse to steer.';
+  }
+
+  private caption(text: string, seconds = 5) {
+    this.el.caption.textContent = text;
+    this.el.caption.style.opacity = text ? '1' : '0';
+    this.captionT = seconds;
+  }
+
+  private clearDemoUi() {
+    this.caption('', 0);
+    this.el.blackText.textContent = '';
+    this.el.flash.style.transition = 'none';
+    this.el.flash.style.opacity = '0';
+  }
+
+  private updateDirector(dt: number, metres: number) {
+    const dir = this.director;
+    if (!dir) return;
+    const audio = this.audio!;
+    const act = dir.update(dt, metres);
+    if (act) {
+      this.metrics.milestone(act.id, act.label, { demoSec: Math.round(dir.time), metres: Math.round(dir.metres), deaths: dir.deaths });
+      if (act.caption) this.caption(act.caption);
+      if (act.id === 'first_sighting') {
+        this.creatureDist = Math.min(this.creatureDist, 60);
+        this.nextGlimpse = 0;
+      }
+      audio.hush = audio.creatureSilenced = !!act.calm;
+      this.lungeState = 'none';
+      this.nextLunge = 14;
+      if (dir.inFinale) {
+        this.lights.place(this.z + dir.finale.metres);
+        this.creatureDist = 40;
+        this.nextLunge = 9;
+        this.shake = 0.8;
+        audio.scream(1, true);
+        audio.roar(1);
+      }
+    }
+    if (!dir.inFinale) return;
+    if (this.z >= this.lights.z) this.escape();
+    else if (dir.finaleTimedOut) {
+      this.creatureDist = Math.min(this.creatureDist, 14); // no more running
+      this.die();
+    }
+  }
+
+  private escape() {
+    this.finishMetrics('escaped');
+    this.state = 'escaping';
+    this.stateT = 0;
+    this.caption('', 0);
+    this.el.hud.classList.add('hidden');
+    this.audio!.creatureSilenced = true;
+  }
+
+  private updateEscaping(dt: number) {
+    this.stateT += dt;
+    this.v = Math.max(4, this.v - dt * 4);
+    this.x += Math.sin(this.yaw) * this.v * dt;
+    this.z += Math.cos(this.yaw) * this.v * dt;
+    this.updateAir(dt);
+    this.blob.root.visible = false;
+    this.placeRider(dt);
+    this.placeCamera(dt, false);
+    const f = this.el.flash;
+    f.style.transition = 'none';
+    f.style.background = '#fff3dc';
+    f.style.opacity = String(clamp(this.stateT / (ESCAPE_TIME * 0.7), 0, 1));
+    if (this.stateT >= ESCAPE_TIME) this.endDemo('escaped');
+  }
+
+  private finishMetrics(ending: Ending) {
+    const dir = this.director!;
+    this.metrics.complete(ending, { demoSec: Math.round(dir.time), metres: Math.round(dir.metres), deaths: dir.deaths, crashes: this.crashes, strokes: this.strokes });
+  }
+
+  private endDemo(ending: Ending) {
+    const dir = this.director!;
+    const token = this.runToken;
+    this.state = 'ended';
+    this.audio?.cut();
+    this.input.releaseLock();
+    this.lights.hide();
+    this.clearDemoUi();
+    this.el.hud.classList.add('hidden');
+    this.el.black.classList.remove('hidden');
+    const out = ending === 'escaped';
+    const left = Math.max(1, Math.round(this.lights.z - this.z));
+    this.el.endTitle.textContent = out ? 'YOU REACHED THE LIGHTS' : 'THE HOLLOW TOOK YOU';
+    this.el.endTitle.classList.toggle('red', !out);
+    this.el.endTag.textContent = out ? 'They were left on for you. Nobody says by whom.' : `${left} m from the lights.`;
+    const s = Math.round(dir.time);
+    const row = (k: string, v: string) => {
+      const d = document.createElement('div');
+      const b = document.createElement('b');
+      b.textContent = v;
+      d.append(`${k} `, b);
+      return d;
+    };
+    this.el.endStats.replaceChildren(
+      row('Demo', `complete, ending ${out ? 1 : 2} of 2`),
+      row('Session time', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`),
+      row('Ridden', `${Math.round(dir.metres)} m`),
+      row('Caught', `${dir.deaths} ${dir.deaths === 1 ? 'time' : 'times'}`),
+    );
+    setTimeout(() => this.state === 'ended' && token === this.runToken && this.show('end'), 1000);
+  }
+
+  /** Caught before the climax: black, then back on the nearest trail with the slice still running. */
+  private updateRespawning(dt: number) {
+    this.stateT += dt;
+    this.director?.update(dt, 0, false);
+    if (this.stateT < RESPAWN_TIME) return;
+    this.blackOut('');
+    this.el.black.classList.add('hidden');
+    this.reattachCamera();
+    this.audio!.fadeIn();
+    this.spawn(this.terrain.trail(this.x, this.z).index, this.clearSpot());
+    this.forest.update(this.x, this.z, 25);
+    this.enterRide();
+  }
+
+  private blackOut(text: string) {
+    this.el.blackText.textContent = text;
+  }
+
+  /** The nearest z at or below here where the trail has nothing solid on it. */
+  private clearSpot(): number {
+    const trail = this.terrain.trail(this.x, this.z).index;
+    for (let z = this.z; z < this.z + 30; z += 2) {
+      const x = this.terrain.trailCentre(trail, z);
+      let clear = true;
+      for (const o of this.forest.nearby(x, z)) if (o.kind !== 'mud' && Math.hypot(o.x - x, o.z - z) < o.r + 2.5) clear = false;
+      if (clear) return z;
+    }
+    return this.z;
+  }
+
   private pauseGame() {
     if (this.state !== 'playing' || !this.audio) return;
     this.state = 'paused';
-    this.audio.ctx.suspend();
+    this.audio.suspend();
     this.input.releaseLock();
     this.show('pause');
   }
@@ -323,7 +599,9 @@ export class Game {
     if (this.state !== 'paused' || !this.audio) return;
     if (matchMedia('(pointer: fine)').matches) this.input.requestLock();
     this.input.recentreTilt();
-    await this.audio.ctx.resume();
+    await settles(this.audio.resume(), 1500);
+    if (this.state !== 'paused') return;
+    this.input.takeMouseLook();
     this.state = 'playing';
     this.show(null);
   }
@@ -332,6 +610,11 @@ export class Game {
     if (!this.audio) return;
     this.state = 'dying';
     this.dyingT = 0;
+    this.caption('', 0);
+    if (this.director) {
+      this.director.deaths++;
+      if (this.director.inFinale) this.finishMetrics('taken');
+    }
     this.el.hud.classList.add('hidden');
     this.audio.scream(1, true);
     const kinds = (['slam', 'devour', 'tear', 'drag'] as const).filter((k) => k !== this.killKind);
@@ -368,6 +651,7 @@ export class Game {
 
   /** Death: look over the shoulder, it grabs you, then one of several kills. */
   private updateDying(dt: number) {
+    this.director?.update(dt, 0, false);
     this.dyingT += dt;
     const T = this.dyingT;
     const c = this.blob;
@@ -500,6 +784,17 @@ export class Game {
   private finishDeath() {
     if (!this.audio) return;
     this.audio.cut();
+    if (this.director) {
+      if (this.director.inFinale) {
+        this.endDemo('taken');
+        return;
+      }
+      this.state = 'respawning';
+      this.stateT = 0;
+      this.el.black.classList.remove('hidden');
+      this.blackOut('It is not finished with you. Get up.');
+      return;
+    }
     this.input.releaseLock();
     this.state = 'dead';
     this.cockpit.root.visible = true;
@@ -568,23 +863,35 @@ export class Game {
   private frame() {
     requestAnimationFrame(() => this.frame());
     const now = performance.now();
-    const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
+    const rawMs = now - this.lastFrame;
+    const dt = Math.min(0.05, rawMs / 1000);
     this.lastFrame = now;
     this.time += dt;
     this.fps = lerp(this.fps, 1 / Math.max(dt, 1e-3), 0.05);
     this.input.pollGamepads();
     this.renderer.info.reset();
 
+    if (this.state === 'playing' || this.state === 'dying' || this.state === 'escaping') {
+      if (this.perfPrimed) this.metrics.frame(rawMs); // skip the first frame after a load, pause or menu
+      this.perfPrimed = true;
+    } else this.perfPrimed = false;
+
     if (this.state === 'playing') this.updatePlaying(dt);
     else if (this.state === 'dying') this.updateDying(dt);
+    else if (this.state === 'respawning') this.updateRespawning(dt);
+    else if (this.state === 'escaping') this.updateEscaping(dt);
     else if (this.state === 'title') this.updateAttract(dt);
 
     this.updateFireflies();
+    this.lights.update(this.terrain, this.x, this.terrain.height(this.x, this.z), this.z);
     this.updateHud(dt);
+    this.overlay?.update(now);
     const active = this.state === 'playing' || this.state === 'dying';
     this.retro.tension = active ? this.audio?.tension ?? 0 : 0;
     this.retro.render(this.scene, this.camera, this.time);
   }
+
+  private perfPrimed = false;
 
   private updatePlaying(dt: number) {
     const audio = this.audio!;
@@ -594,7 +901,7 @@ export class Game {
 
     // ---- steering ----
     const maxTurn = 2.4 / (1 + this.v / 14); // bikes turn slower at speed
-    const look = this.input.takeMouseLook();
+    const look = this.capture ? this.smoothLook(this.input.takeMouseLook(), dt) : this.input.takeMouseLook();
     const inv = this.settings.invertSteer ? -1 : 1;
     let turn: number;
     if (this.input.mouseLook && !this.bot) {
@@ -703,18 +1010,24 @@ export class Game {
     audio.conductor.targetBpm = spm > 0 ? clamp(Math.round(spm / 4) * 4, 60, 140) : 60;
 
     // ---- creature: always behind you, on your own path ----
-    const aggression = Math.min(22, lerp(8, 14, clamp(this.runTime / 30, 0, 1)) + this.runTime * 0.05);
+    const dir = this.director;
+    const aggression = dir ? dir.creatureSpeed : Math.min(22, lerp(8, 14, clamp(this.runTime / 30, 0, 1)) + this.runTime * 0.05);
     let cs = aggression;
-    if (this.creatureDist > 45) cs += (this.creatureDist - 45) * 0.25; // never lets you get far
+    const leash = dir?.act.leash ?? 45;
+    if (this.creatureDist > leash) cs += (this.creatureDist - leash) * 0.25; // never lets you get far
     if (this.adrenalineT > 0) cs -= 4;
-    this.updateLunge(dt);
+    if (!dir || dir.act.lunges || this.lungeState !== 'none') this.updateLunge(dt);
     if (this.lungeState === 'silent') cs = Math.min(cs, this.v);
     if (this.lungeState === 'lunge') cs += 9;
+    if (dir && this.crashT > 0) cs = Math.min(cs, 6); // one crash should cost ground, not the run
+    if (dir?.act.calm) cs = this.v - 5; // it lets you go
     this.creatureSpeed = cs;
     this.creatureDist = clamp(this.creatureDist + (this.v - cs) * dt, 1, 75);
     if (this.creatureDist < CATCH_DIST) this.catchTimer += dt;
     else this.catchTimer = Math.max(0, this.catchTimer - dt * 0.5);
     if (this.catchTimer > CATCH_TIME) this.die();
+    else this.updateDirector(dt, step);
+    if (dir && this.state !== 'playing') return;
 
     const tension = clamp(1 - (this.creatureDist - CATCH_DIST) / 50, 0, 1);
     audio.tension = tension;
@@ -728,6 +1041,18 @@ export class Game {
     this.placeRider(dt);
     this.placeBlob(dt);
     this.placeCamera(dt, this.input.lookBack);
+  }
+
+  /** Capture mode: spread mouse movement over a few frames so pans look like a camera move. */
+  private smoothLook(d: { yaw: number; pitch: number }, dt: number) {
+    const s = this.lookSmooth;
+    s.yaw += d.yaw;
+    s.pitch += d.pitch;
+    const k = 1 - Math.exp(-dt * 11);
+    const out = { yaw: s.yaw * k, pitch: s.pitch * k };
+    s.yaw -= out.yaw;
+    s.pitch -= out.pitch;
+    return out;
   }
 
   /** Ramps and ledges: leave the ground when it falls away faster than gravity can pull you down. */
@@ -906,7 +1231,7 @@ export class Game {
 
   // ---------------- placement ----------------
   private updateLighting() {
-    const k = clamp(this.z / 2500, 0, 1);
+    const k = this.director ? this.director.darkness : clamp(this.z / 2500, 0, 1);
     const dusk = new THREE.Color(0x1a2130);
     const night = new THREE.Color(0x05070a);
     this.fog.color.copy(dusk).lerp(night, k);
@@ -1030,11 +1355,11 @@ export class Game {
   }
 
   private placeCamera(dt: number, lookBack: boolean) {
-    this.lookBackT = lerp(this.lookBackT, lookBack ? 1 : 0, Math.min(1, dt * 9));
+    this.lookBackT = lerp(this.lookBackT, lookBack ? 1 : 0, Math.min(1, dt * (this.capture ? 5 : 9)));
     const lookOffset = Math.atan2(Math.sin(this.lookYaw - this.yaw), Math.cos(this.lookYaw - this.yaw));
     const yaw = Math.PI + lookOffset + this.lookBackT * Math.PI * 0.92 + this.crashLook;
     const pitch = lerp(this.pitch, 0.05, this.lookBackT) + this.crashPitch;
-    const shake = this.shake * 0.04;
+    const shake = this.shake * (this.capture ? 0.02 : 0.04);
     // YXZ with yaw PI: forward = (0, sin x, cos x), so positive x looks UP and negative looks down
     this.camera.rotation.set(pitch + (Math.random() - 0.5) * shake, yaw + (Math.random() - 0.5) * shake, 0, 'YXZ');
     const portrait = this.camera.aspect < 1 ? (1 - this.camera.aspect) * 40 : 0; // keep arms in view on tall phones
@@ -1063,6 +1388,10 @@ export class Game {
         this.el.judge.style.opacity = '0';
       }
     }
+    if (this.captionT > 0) {
+      this.captionT -= dt;
+      if (this.captionT <= 0) this.el.caption.style.opacity = '0';
+    }
     const tension = this.audio?.tension ?? 0;
     const active = this.state === 'playing' || this.state === 'dying';
     this.el.vignette.style.opacity = active ? String(Math.min(1, tension * 1.1)) : '0';
@@ -1071,7 +1400,10 @@ export class Game {
       this.el.backBtn.classList.add('hidden');
       return;
     }
-    this.el.dist.textContent = `${Math.floor(this.arc)} m`;
+    const dir = this.director;
+    this.el.dist.textContent = dir?.inFinale
+      ? `LIGHTS ${Math.max(0, Math.ceil(this.lights.z - this.z))} m`
+      : `${Math.floor(dir ? dir.metres : this.arc)} m`;
     this.el.speed.textContent = `${Math.round(this.v * 3.6)} km/h${this.onTrail ? '' : ' · off-trail'}`;
     this.el.cdist.textContent = this.settings.showDistance ? `it: ${Math.floor(this.creatureDist)} m` : '';
     this.el.flowBar.style.width = `${(this.adrenalineT > 0 ? this.adrenalineT / 6 : this.flow) * 100}%`;

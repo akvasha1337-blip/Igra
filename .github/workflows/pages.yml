@@ -26,6 +26,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env: # optional: Settings > Secrets and variables > Actions > Variables
+          VITE_METRICS_ENDPOINT: ${{ vars.VITE_METRICS_ENDPOINT }}
+          VITE_FEEDBACK_URL: ${{ vars.VITE_FEEDBACK_URL }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
