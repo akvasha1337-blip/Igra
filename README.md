@@ -13,7 +13,38 @@ npm run build    # typecheck + production build into dist/
 npm test         # unit tests (cadence model, terrain generator)
 ```
 
-URL params: `?seed=any-text`, `?debug` (overlay), `?bot=ride|idle` (autopilot for testing).
+## Demo (vertical slice)
+
+**PLAY DEMO** runs a 5 to 10 minute slice with a fixed seed: trailhead, first sighting, the hunt, deep forest, false calm, final descent. It has two endings: reach the lights, or get caught in the final descent. Being caught earlier puts you back on the trail. Endless Ride and Daily Run keep their own rules.
+
+| URL parameter | Effect |
+|---|---|
+| `?demo=1` | Title screen shows only the demo. Use this for links you send to playtesters and funders. |
+| `?debug=metrics` | Live metrics panel with JSON export. `M` hides it. |
+| `?capture=1` | Recording mode: the same arc in 60 to 90 s, smoothed camera, no debug, buttons, stats or feedback link. `R` restarts. |
+| `?capture=1&hud=0` | As above, with no HUD or captions at all. |
+| `?seed=text` | Seed for Endless Ride. |
+| `?debug` | Engine debug overlay. |
+| `?bot=ride` or `?bot=idle` | Autopilot for testing. |
+
+| Build variable | Effect |
+|---|---|
+| `VITE_METRICS_ENDPOINT` | URL that receives events. Unset: data stays in each player's own browser. |
+| `VITE_FEEDBACK_URL` | Feedback form on the end screen. Unset: the button is hidden. |
+
+Set them in `.env.local` (see `.env.example`), or for GitHub Pages as repository **variables**. Both end up in the public bundle, so never put a secret in them.
+
+Checkpoints, act timings, creature speeds and the demo seed are in `src/config/demo.ts`. `tests/demo.test.ts` fails if a change pushes the slice outside 5 to 10 minutes or the capture cut outside 60 to 90 seconds.
+
+### Metrics
+
+Events: `session_started`, `first_interaction`, `milestone_reached`, `session_completed`, `early_exit`, `session_resumed` (a player who left the tab came back, which cancels the early exit).
+
+- Sessions live in `localStorage`, so the panel and export cover **only the browser you open them in**. To collect remote playtests, set an endpoint.
+- The endpoint gets one POST per event: `{ game, sessionId, mode, event, session? }`, JSON sent as `text/plain` so no CORS setup is needed. `session` (totals and frame rate) comes with `session_completed` and `early_exit`.
+- No names, IPs, user agents, cookies or ids that link sessions are collected by the game. A receiving server may still log IP addresses.
+- Bot and capture runs are never stored or sent. Sessions opened with `?debug` are recorded and marked `debug: true`.
+- Dropped frames are counted against 60 Hz.
 
 ## Controls
 
@@ -39,6 +70,7 @@ URL params: `?seed=any-text`, `?debug` (overlay), `?bot=ride|idle` (autopilot fo
 ## Known limits
 
 - Tilt steering does not work inside the claude.ai artifact viewer (the sandbox blocks motion sensors); drag-to-steer works there. Tilt works when hosted normally (e.g. GitHub Pages, `npm run dev`).
+- URL parameters and the metrics endpoint do not work inside the claude.ai artifact viewer either. Use normal hosting for playtests and capture.
 - Not yet profiled on a real mid-range phone.
 
 ## Hosting (GitHub Pages)

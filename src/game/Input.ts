@@ -6,6 +6,7 @@ export interface InputHandlers {
   pause(): void;
   confirm(): void;
   toggleDebug(): void;
+  restart(): void;
 }
 
 export class Input {
@@ -64,12 +65,15 @@ export class Input {
     window.addEventListener('keydown', (e) => {
       this.keys.add(e.code);
       if (e.repeat) return;
+      // a focused button or link handles its own Enter / Space
+      if ((e.code === 'Enter' || e.code === 'Space') && (e.target as HTMLElement).closest?.('button, a, input, summary')) return;
       switch (e.code) {
         case 'KeyA': case 'ArrowLeft': h.pedal('L', e.timeStamp); e.preventDefault(); break;
         case 'KeyD': case 'ArrowRight': h.pedal('R', e.timeStamp); e.preventDefault(); break;
         case 'KeyC': case 'ArrowDown': case 'KeyS': this.keyLook = true; e.preventDefault(); break;
         case 'Escape': case 'KeyP': h.pause(); break;
         case 'Enter': case 'Space': h.confirm(); e.preventDefault(); break;
+        case 'KeyR': if (!e.ctrlKey && !e.metaKey) h.restart(); break;
         case 'Backquote': case 'F3': h.toggleDebug(); e.preventDefault(); break;
       }
     });
@@ -125,13 +129,16 @@ export class Input {
     document.addEventListener('pointerlockchange', () => {
       const was = this.locked;
       this.locked = document.pointerLockElement === surface;
+      if (this.locked && !this.wantLock) document.exitPointerLock(); // granted after we already gave up on it
       if (was && !this.locked) this.onUnlock();
     });
 
     window.addEventListener('deviceorientation', (e) => this.onTilt(e));
   }
 
+  private wantLock = false;
   requestLock() {
+    this.wantLock = true;
     try {
       const p = (this.surface as any).requestPointerLock?.();
       if (p && p.catch) p.catch(() => {});
@@ -141,6 +148,7 @@ export class Input {
   }
 
   releaseLock() {
+    this.wantLock = false;
     if (document.pointerLockElement) document.exitPointerLock();
   }
 

@@ -20,6 +20,7 @@
         <button id="lookBtn" data-ui>LOOK BACK</button>
         <button id="backBtn" data-ui class="hidden">HOLD TO BACK UP</button>
         <div id="judge"></div>
+        <div id="caption" role="status"></div>
         <div id="countdown"></div>
         <div id="cadence"></div>
         <div id="lockHint" class="hidden">Click to steer with the mouse</div>
@@ -27,22 +28,27 @@
       </div>
       <pre id="debug" class="hidden"></pre>
 
-      <div id="black" class="hidden"></div>
+      <div id="black" class="hidden"><p id="blackText"></p></div>
 
       <section id="titleScreen" class="screen" data-ui>
         <h1>DOWNHILL</h1>
         <p class="tag">Something huge is dragging itself down the mountain after you. Pedal.</p>
         <div class="btns">
-          <button id="btnRide" class="primary">RIDE</button>
+          <button id="btnDemo" class="primary big" disabled>LOADING</button>
+        </div>
+        <p class="sound">Sound on. Headphones if you have them.<br /><span class="small">5 to 10 minutes. Click or tap left, right, left, right to pedal.</span></p>
+        <div class="btns extras">
+          <button id="btnRide">ENDLESS RIDE</button>
           <button id="btnDaily">DAILY RUN</button>
         </div>
-        <div class="howto">
+        <details class="howto extras">
+          <summary>Controls</summary>
           <p><b>Pedal</b>: alternate left / right at any steady rhythm. Find your own beat: a smooth cadence pushes harder.</p>
           <p><b>Phone</b>: tap left / right half of the screen to pedal. Tilt the phone to steer (or drag a finger sideways).</p>
           <p><b>PC</b>: left / right mouse button (or <kbd>A</kbd>/<kbd>D</kbd>) to pedal, move the mouse to look and steer. <kbd>Q</kbd>/<kbd>E</kbd> also steer.</p>
           <p>Follow the marker posts: trails are faster, mud and bushes slow you, trees knock you off. <b>Brake</b> for sharp turns: hold <kbd>Space</kbd>, both mouse buttons, or two fingers. Ramps and ledges send you flying; land hard and you go down. Stuck? Hold <kbd>X</kbd> or BACK UP to roll backwards. Hold <kbd>C</kbd> or LOOK BACK to see it. <kbd>Esc</kbd> pauses.</p>
-        </div>
-        <details class="settings">
+        </details>
+        <details class="settings extras">
           <summary>Settings</summary>
           <label><input type="checkbox" id="optRetro" /> Retro pixel look</label>
           <label><input type="checkbox" id="optDist" /> Show creature distance as a number</label>
@@ -50,7 +56,8 @@
           <label><input type="checkbox" id="optInvert" /> Invert steering</label>
           <label class="range">Steering sensitivity <input type="range" id="optSens" min="0.4" max="2" step="0.1" /> <span id="optSensVal"></span></label>
         </details>
-        <p class="small" id="seedInfo"></p>
+        <p class="small extras" id="seedInfo"></p>
+        <p class="small hidden" id="metricsNote">This playtest sends anonymous play statistics (timing, progress, frame rate). No names, cookies or tracking.</p>
       </section>
 
       <section id="pauseScreen" class="screen hidden" data-ui>
@@ -68,7 +75,19 @@
           <button id="btnMenu">MENU</button>
         </div>
       </section>
+
+      <section id="endScreen" class="screen hidden" data-ui>
+        <h2 id="endTitle"></h2>
+        <p class="tag" id="endTag"></p>
+        <div id="endStats"></div>
+        <a id="btnFeedback" class="button primary hidden" target="_blank" rel="noopener noreferrer">TELL US WHAT SCARED YOU</a>
+        <div class="btns quiet">
+          <button id="btnReplay">Replay Demo</button>
+          <button id="btnEndMenu">Menu</button>
+        </div>
+      </section>
     </div>
+    <noscript><p style="position:fixed;inset:0;display:grid;place-items:center;margin:0">DOWNHILL needs JavaScript to run.</p></noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

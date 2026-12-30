@@ -13,7 +13,7 @@ body { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; color: 
 #stats { position: absolute; top: max(12px, env(safe-area-inset-top)); left: 14px; display: flex; flex-direction: column; gap: 2px; font-size: 15px; text-shadow: 0 1px 3px #000; }
 #dist { font-size: 22px; font-weight: 700; letter-spacing: 1px; }
 #cdist { color: #c55; }
-#pauseBtn { position: absolute; top: max(10px, env(safe-area-inset-top)); right: 12px; width: 44px; height: 44px; }
+#pauseBtn { position: absolute; top: max(10px, env(safe-area-inset-top)); right: 12px; width: 44px; height: 44px; padding: 0; }
 #lookBtn { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); padding: 10px 14px; font-size: 12px; }
 button { font: inherit; color: #e9e2d0; background: rgba(20,22,24,0.75); border: 1px solid #5a5244; border-radius: 6px; padding: 12px 22px; letter-spacing: 2px; cursor: pointer; }
 button:hover { border-color: #b9a77e; }
@@ -33,7 +33,7 @@ button.primary { background: #6d1a12; border-color: #b3382a; }
 #flowBar.adrenaline { background: linear-gradient(90deg, #c8902a, #ffd25a); }
 #combo { position: absolute; top: -22px; width: 100%; text-align: center; font-size: 13px; }
 #debug { position: absolute; top: 90px; left: 10px; margin: 0; font-size: 11px; line-height: 1.35; color: #9fe39f; background: rgba(0,0,0,0.6); padding: 6px 8px; pointer-events: none; }
-.screen { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; background: radial-gradient(ellipse at center, rgba(7,9,12,0.55), rgba(0,0,0,0.92)); overflow-y: auto; touch-action: pan-y; }
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 14px; padding: 24px; text-align: center; background: radial-gradient(ellipse at center, rgba(7,9,12,0.55), rgba(0,0,0,0.92)); overflow-y: auto; touch-action: pan-y; }
 h1 { font-size: clamp(44px, 11vw, 96px); margin: 0; letter-spacing: 12px; color: #e9e2d0; text-shadow: 0 0 30px rgba(180,40,30,0.5); }
 h2 { font-size: clamp(26px, 6vw, 42px); margin: 0; letter-spacing: 6px; }
 .red { color: #e0453a; }
@@ -52,3 +52,24 @@ kbd { border: 1px solid #5a5244; border-radius: 3px; padding: 0 4px; font-size: 
 #judge.crash, #judge.mud { color: #e0453a; } #judge.smooth { color: #d8f3ff; }
 #lockHint { position: absolute; left: 50%; top: 62%; transform: translateX(-50%); font-size: 13px; opacity: .8; text-shadow: 0 1px 3px #000; }
 #backBtn { position: absolute; left: 50%; bottom: max(28px, env(safe-area-inset-bottom)); transform: translateX(-50%); padding: 14px 20px; font-size: 13px; background: rgba(60,20,14,0.85); }
+#black { display: grid; place-items: center; }
+#blackText { margin: 0; padding: 24px; opacity: .75; text-align: center; }
+#caption { position: absolute; left: 50%; bottom: 17%; transform: translateX(-50%); width: min(88vw, 620px); text-align: center; font-size: 17px; line-height: 1.4; text-shadow: 0 1px 4px #000, 0 0 12px #000; opacity: 0; transition: opacity .6s; }
+button:disabled { opacity: .6; cursor: progress; }
+button.big { font-size: 20px; padding: 18px 40px; }
+button:focus-visible, a.button:focus-visible, summary:focus-visible { outline: 2px solid #ffd25a; outline-offset: 3px; }
+a.button { display: inline-block; color: #e9e2d0; text-decoration: none; background: #6d1a12; border: 1px solid #b3382a; border-radius: 6px; padding: 14px 24px; letter-spacing: 1px; }
+.sound { margin: 0; line-height: 1.7; }
+.howto summary { cursor: pointer; letter-spacing: 2px; }
+.demoOnly .extras { display: none; }
+#endStats { line-height: 1.8; }
+.quiet button { background: transparent; border-color: transparent; opacity: .7; letter-spacing: 1px; }
+.quiet button:hover, .quiet button:focus-visible { opacity: 1; border-color: #5a5244; }
+#metrics { position: absolute; z-index: 5; top: 64px; right: 10px; max-width: min(94vw, 440px); max-height: calc(100% - 80px); overflow: auto; padding: 10px 12px; font-size: 11px; color: #9fe39f; background: rgba(0,0,0,0.78); border: 1px solid #2f4a2f; border-radius: 6px; }
+#metrics pre { margin: 0 0 8px; font: inherit; line-height: 1.45; white-space: pre-wrap; }
+#metrics button { font-size: 11px; padding: 6px 10px; margin-right: 6px; letter-spacing: 0; }
+#metrics p { margin: 8px 0 0; opacity: .8; }
+#fallbackScreen { z-index: 10; background: #07090c; }
+.capture #c { cursor: none; }
+.capture #pauseBtn, .capture #lookBtn, .capture #lockHint, .capture #cadence, .capture #debug, .capture #endStats, .capture #endScreen .quiet { display: none !important; }
+.nohud #hud { display: none; }

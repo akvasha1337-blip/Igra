@@ -39,6 +39,8 @@ export class AudioEngine {
   flow = 0;
   adrenaline = false;
   creatureSilenced = false;
+  /** Everything but the wind drops away (the demo's false calm). */
+  hush = false;
 
   constructor() {
     const AC: typeof AudioContext = (window as any).AudioContext || (window as any).webkitAudioContext;
@@ -153,6 +155,19 @@ export class AudioEngine {
     }
     this.conductor.onBeat = (b) => this.scheduleBeat(b);
     this.conductor.start(ctx.currentTime + 0.35, bpm);
+  }
+
+  /** Play on without sound. A closed context accepts the effect calls but never plays the backlog. */
+  silence() {
+    void this.ctx.close().catch(() => {});
+  }
+
+  async resume() {
+    if (this.ctx.state !== 'closed') await this.ctx.resume();
+  }
+
+  suspend() {
+    if (this.ctx.state !== 'closed') void this.ctx.suspend().catch(() => {});
   }
 
   stopRun() {
@@ -875,7 +890,7 @@ export class AudioEngine {
     this.breathGain.gain.setTargetAtTime(breath, t, this.creatureSilenced ? 0.05 : 0.3);
     this.stems.horror.gain.setTargetAtTime(ten * ten * 0.07, t, 0.4);
     this.droneGain.gain.setTargetAtTime(0.25 + ten * 0.5, t, 0.5);
-    this.stems.drums.gain.setTargetAtTime(1.0 + ten * 0.2, t, 0.4);
+    this.stems.drums.gain.setTargetAtTime(this.hush ? 0.12 : 1.0 + ten * 0.2, t, 0.4);
     this.stems.pads.gain.setTargetAtTime(this.creatureSilenced ? 0.05 : 0.22, t, 0.3);
     for (const o of this.horrorVoices) o.detune.setTargetAtTime(Math.sin(t * 0.7) * 40 * ten, t, 0.3);
     for (const o of this.droneOsc) o.detune.setTargetAtTime(Math.sin(t * 0.31) * 25 * ten, t, 0.5);
